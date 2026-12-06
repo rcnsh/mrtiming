@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
@@ -30,6 +31,13 @@ describe("MCP server", () => {
     expect(res.structuredContent).toMatchObject({ arriveBy: { by: "08:30", earlyMinutes: 5 } });
     const both = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", at: "08:00", arrive_by: "08:30" } });
     expect(both.isError).toBe(true);
+  });
+
+  it("declares the mrtiming mark as its icon", async () => {
+    const client = await connect();
+    const icon = client.getServerVersion()?.icons?.[0];
+    expect(icon?.mimeType).toBe("image/svg+xml");
+    expect(atob(icon!.src.split(",")[1]!)).toBe(readFileSync(new URL("../assets/icon.svg", import.meta.url), "utf8").trim());
   });
 
   it("lists its read-only tools", async () => {

@@ -21,8 +21,19 @@ journey_time gives the typical door-to-door time (station entrance to exit) as a
 Each answer's notes list its caveats (estimated walk times, a stale timetable, start or end of service, a close second route); pass on the ones that matter to the user.
 Stations are station codes (EW23) or names ("clementi", typos tolerated). Use find_station when a name is ambiguous. MRT and LRT only, no buses.`;
 
+/** The mark from assets/icon.svg (a test keeps them equal), for clients that show server icons. */
+export const ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 6 52 52" width="256" height="256"><circle cx="32" cy="32" r="25" fill="#fff"/><path d="M32 11a21 21 0 0 0 0 42" fill="none" stroke="#D42E12" stroke-width="8"/><path d="M32 11a21 21 0 0 1 0 42" fill="none" stroke="#009645" stroke-width="8"/><path d="M32 20v12h9" fill="none" stroke="#14171a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 export function createMcpServer(source: TimetableSource, version = "0.0.0"): McpServer {
-  const server = new McpServer({ name: "mrtiming", version }, { instructions: INSTRUCTIONS });
+  const server = new McpServer(
+    {
+      name: "mrtiming",
+      title: "mrtiming",
+      version,
+      icons: [{ src: `data:image/svg+xml;base64,${btoa(ICON_SVG)}`, mimeType: "image/svg+xml", sizes: ["any"] }],
+    },
+    { instructions: INSTRUCTIONS },
+  );
 
   server.registerTool(
     "journey_time",

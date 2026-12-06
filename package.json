@@ -1,30 +1,47 @@
 {
   "name": "mrtiming",
-  "version": "0.0.0",
-  "description": "Singapore MRT and LRT journey times from LTA's GTFS timetable, as an API and MCP server",
+  "version": "0.1.0",
+  "description": "Singapore MRT and LRT journey times from LTA's GTFS timetable, as a CLI, MCP server and library",
   "license": "MIT",
   "type": "module",
-  "private": true,
+  "keywords": ["singapore", "mrt", "lrt", "gtfs", "journey-planner", "mcp", "lta", "datamall"],
+  "homepage": "https://github.com/rcnsh/mrtiming#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rcnsh/mrtiming.git"
+  },
+  "bugs": "https://github.com/rcnsh/mrtiming/issues",
+  "packageManager": "pnpm@12.14.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=22"
   },
   "bin": {
-    "mrtiming": "./src/cli.ts"
+    "mrtiming": "./dist/cli.js"
   },
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/types/index.d.ts",
+  "files": ["dist"],
   "scripts": {
     "cli": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts",
     "mcp": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts mcp",
+    "build": "node scripts/build.ts",
     "test": "vitest run",
-    "typecheck": "tsc"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "fflate": "^0.8.3",
-    "zod": "^4.6.7"
+    "typecheck": "tsc",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.3",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
   }
 }

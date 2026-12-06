@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { direction, format, toJson } from "../src/format.ts";
-import { parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
+import { arriveByJourney, parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation } from "../src/network.ts";
 import { DATE_WEEKDAY, fixtureFeed, fixtureWalks } from "./fixture.ts";
 
@@ -67,6 +67,18 @@ describe("format", () => {
     const j = journey("xen", "zed", "23:59");
     expect(j.samples.served).toBeLessThan(j.samples.total);
     expect(format(j)).toMatch(/No train for \d+ of \d+ sampled start times/);
+  });
+});
+
+describe("format for arrive-by", () => {
+  it("leads with when to leave and the latest timetabled run", () => {
+    const j = arriveByJourney(day, resolveStation(net, "xen"), resolveStation(net, "wex"), { by: parseClock("08:30"), earlySec: 300 });
+    const text = format(j);
+    expect(text).toMatch(/^Xen → Wex +Mon 7 Dec · by 08:30\n\nLeave by \d\d:\d\d  to be there by 08:25 \(5 min early\) nine times in ten\n/);
+    expect(text).toMatch(/\n\d+ min, usually \d+–\d+ · 1 change · cutting it fine: leave \d\d:\d\d\n/);
+    expect(text).toMatch(/Latest timetabled run: leave the entrance at \d\d:\d\d, out at street level about 08:2[0-5]/);
+    expect(text).toMatch(/^Also  leave by \d\d:\d\d, \d+ min/m);
+    expect(toJson(j)).toMatchObject({ arriveBy: { by: "08:30", earlyMinutes: 5 }, alternatives: [{ leaveBy: expect.stringMatching(/^\d\d:\d\d$/) }] });
   });
 });
 

@@ -35,9 +35,10 @@ Walk times are estimates · timetable, not live trains
 - Every MRT and LRT station, from LTA's official GTFS timetable
 - Typical street-to-street times with an honest range (median, p10 to p90), plus the next timetabled departure
 - Alternative routes: fewer changes, or nearly as fast
+- Arrive-by: when to leave to be there in time nine times in ten (`--by 09:00`), with no guessed buffer
 - Walks inside stations estimated from LTA's platform and entrance positions; `mrtiming walks dhoby` shows them
 
-Coming next: arrive-by, coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and an HTTP API on Cloudflare Workers. [docs/design.md](https://github.com/rcnsh/mrtiming/blob/main/docs/design.md) has the full design.
+Coming next: coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and an HTTP API on Cloudflare Workers. [docs/design.md](https://github.com/rcnsh/mrtiming/blob/main/docs/design.md) has the full design.
 
 ## Quick start
 
@@ -46,6 +47,7 @@ mrtiming is on npm as [`mrtiming`](https://www.npmjs.com/package/mrtiming). It r
 ```sh
 npx mrtiming setup                    # paste your key; it's checked and saved
 npx mrtiming time "jurong east" "punggol coast" --at 08:00
+npx mrtiming time clementi bugis --by 09:00   # when to leave to arrive by 09:00
 npx mrtiming                          # status: key, timetable, commands
 ```
 
@@ -53,7 +55,7 @@ npx mrtiming                          # status: key, timetable, commands
 
 ## MCP server
 
-Two read-only tools: `journey_time` (`from`, `to`, and optional `at` as HH:MM and `date` as YYYY-MM-DD) and `find_station`. Add it to your client as a stdio server:
+Two read-only tools: `journey_time` (`from`, `to`, and optional `at` or `arrive_by` as HH:MM, `early_minutes` with `arrive_by`, and `date` as YYYY-MM-DD) and `find_station`. Add it to your client as a stdio server:
 
 ```json
 {

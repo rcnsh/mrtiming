@@ -25,22 +25,40 @@ export function format(j: TypicalJourney, opts: FormatOptions = {}): string {
   const d = j.durationSec;
   const out: string[] = [];
 
+  const by = j.arriveBy;
   const title = `${j.from.name} → ${j.to.name}`;
-  const when = `${dayLabel(j.date)} · ${formatClock(j.at)}`;
+  const when = `${dayLabel(j.date)} · ${by ? `by ${formatClock(by.by)}` : formatClock(j.at)}`;
   out.push(st.bold(title) + " ".repeat(Math.max(4, 58 - title.length - when.length)) + st.dim(when), "");
 
   const range = min(d.p10) === min(d.p90) ? "" : `usually ${min(d.p10)}–${min(d.p90)} · `;
-  out.push(`${st.bold(`${min(d.median)} min`)}  ${st.dim(range + changesLabel(j.changes))}`, "");
+  if (by) {
+    const target = by.by - by.earlySec;
+    const early = by.earlySec ? ` (${min(by.earlySec)} min early)` : "";
+    out.push(`${st.bold(`Leave by ${clockOn(j.date, by.leaveBy)}`)}  ${st.dim(`to be there by ${formatClock(target)}${early} nine times in ten`)}`);
+    // At the edge of service the leave-by time follows the timetabled run, so its time is the one to show.
+    const e = j.timetableEstimate;
+    const edge = by.fromTimetable && e;
+    const time = edge ? `${min(e.arriveAt - e.leaveAt)} min on the timetabled run · ` : `${min(d.median)} min, ${range}`;
+    out.push(st.dim(`${time}${changesLabel(j.changes)} · cutting it fine: leave ${clockOn(j.date, by.leaveTypical)}`), "");
+  } else {
+    out.push(`${st.bold(`${min(d.median)} min`)}  ${st.dim(range + changesLabel(j.changes))}`, "");
+  }
 
   out.push(...timeline(j, st), "");
 
   const e = j.timetableEstimate;
-  if (e) out.push(st.dim(`Leave the entrance at ${formatClock(e.leaveAt)}, out at street level about ${formatClock(e.arriveAt)}`), "");
+  if (e) {
+    const run = by ? "Latest timetabled run: leave the entrance at" : "Leave the entrance at";
+    out.push(st.dim(`${run} ${formatClock(e.leaveAt)}, out at street level about ${formatClock(e.arriveAt)}`), "");
+  }
 
   j.alternatives.forEach((alt, i) => {
     const d = alt.durationSec;
     const rides = alt.route.flatMap((leg) => (leg.kind === "ride" ? [st.badge(leg.line)] : [st.dim(leg.at.name)]));
-    out.push(`${st.dim(i === 0 ? "Also  " : "      ")}${st.bold(`${min(d.median)} min`)} ${st.dim(`(${min(d.p10)}–${min(d.p90)}) · ${changesLabel(alt.changes)}`)}  ${rides.join(" ")}`);
+    const leave = alt.leaveBy === undefined ? "" : `${st.bold(`leave by ${clockOn(j.date, alt.leaveBy)}`)}${st.dim(",")} `;
+    out.push(
+      `${st.dim(i === 0 ? "Also  " : "      ")}${leave}${st.bold(`${min(d.median)} min`)} ${st.dim(`(${min(d.p10)}–${min(d.p90)}) · ${changesLabel(alt.changes)}`)}  ${rides.join(" ")}`,
+    );
   });
   if (j.alternatives.length) out.push("");
 
@@ -51,7 +69,8 @@ export function format(j: TypicalJourney, opts: FormatOptions = {}): string {
 
 /**
  * Stations down the page with the line ridden between them. Clock times come
- * from the next timetabled run: boarding at the origin and each change, and
+ * from the timetable estimate's run (the next one, or for arrive-by the latest
+ * that arrives in time): boarding at the origin and each change, and
  * arriving on the platform at the destination.
  */
 function timeline(j: TypicalJourney, st: Styler): string[] {
@@ -198,6 +217,14 @@ export function notes(j: TypicalJourney): string[] {
   return out;
 }
 
+/** A clock time, naming the day when it falls before the service date's midnight (leaving the evening before). */
+function clockOn(date: string, sec: number): string {
+  if (sec >= 0) return formatClock(sec);
+  const before = new Date(`${date}T00:00:00Z`);
+  before.setUTCDate(before.getUTCDate() - 1);
+  return `${formatClock(sec)} ${dayLabel(before.toISOString().slice(0, 10))}`;
+}
+
 function closeAlternative(j: TypicalJourney): string | undefined {
   const close = j.alternatives.find((a) => a.durationSec.median - j.durationSec.median <= 120);
   if (!close) return undefined;
@@ -233,7 +260,16 @@ export function toJson(j: TypicalJourney) {
     route: routeJson(j.route),
     changes: j.changes,
     routeShare: Math.round(j.routeShare * 100) / 100,
+    ...(j.arriveBy && {
+      arriveBy: {
+        by: formatClock(j.arriveBy.by),
+        earlyMinutes: min(j.arriveBy.earlySec),
+        leaveBy: formatClock(j.arriveBy.leaveBy),
+        leaveTypical: formatClock(j.arriveBy.leaveTypical),
+      },
+    }),
     alternatives: j.alternatives.map((a) => ({
+      ...(a.leaveBy !== undefined && { leaveBy: formatClock(a.leaveBy) }),
       minutes: minutes(a.durationSec),
       route: routeJson(a.route),
       changes: a.changes,

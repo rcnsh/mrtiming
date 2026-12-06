@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { activeServices } from "../src/calendar.ts";
 import { parseCsv } from "../src/gtfs/csv.ts";
 import { parseGtfsTime } from "../src/gtfs/feed.ts";
-import { NoServiceError, parseClock, quantile, ServiceDay, typicalJourney } from "../src/journey.ts";
+import { arriveByJourney, NoServiceError, parseClock, quantile, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation, StationLookupError } from "../src/network.ts";
 import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureWalks } from "./fixture.ts";
 const feed = fixtureFeed();
@@ -162,6 +162,79 @@ describe("typicalJourney", () => {
   it("flags dates past the feed's end", () => {
     const late = new ServiceDay({ ...feed, feedEndDate: "20261201" }, net, DATE_WEEKDAY);
     expect(typicalJourney(late, station("xen"), station("zed"), { at: clock("08:00") }).stale).toBe(true);
+  });
+});
+
+describe("arriveByJourney", () => {
+  const day = new ServiceDay(feed, netIn, DATE_WEEKDAY);
+
+  it("leaves the journey's p90 before the target, and its median for cutting it fine", () => {
+    const j = arriveByJourney(day, station("xen"), station("yew"), { by: clock("08:30") });
+    expect(j.arriveBy).toEqual({
+      by: clock("08:30"),
+      earlySec: 0,
+      leaveBy: clock("08:30") - j.durationSec.p90,
+      leaveTypical: clock("08:30") - j.durationSec.median,
+      fromTimetable: false,
+    });
+    // About the same spread as leaving at 08:00 (267 / 375 / 483): the headway doesn't change.
+    expect(Math.abs(j.durationSec.p90 - 483)).toBeLessThanOrEqual(10);
+    // Sampled around the departure (the 08:25 is the latest that makes it), not the arrival.
+    expect(j.at).toBeGreaterThan(clock("08:10"));
+    expect(j.at).toBeLessThan(clock("08:25"));
+  });
+
+  it("gives the latest timetabled run that arrives in time", () => {
+    // AA leaves Xen every 5 min; 1 min in, 2 min ride, 1 min out. The 08:25 is
+    // out at 08:28; the 08:30 would be out at 08:33.
+    const j = arriveByJourney(day, station("xen"), station("yew"), { by: clock("08:30") });
+    expect(j.timetableEstimate).toEqual({
+      leaveAt: clock("08:24"),
+      boardAt: clock("08:25"),
+      arriveAt: clock("08:28"),
+      rides: [{ boardAt: clock("08:25"), alightAt: clock("08:27") }],
+    });
+  });
+
+  it("takes extra minutes off the target when the rider wants them", () => {
+    const plain = arriveByJourney(day, station("xen"), station("yew"), { by: clock("08:30") });
+    const early = arriveByJourney(day, station("xen"), station("yew"), { by: clock("08:30"), earlySec: 300 });
+    expect(early.arriveBy!.earlySec).toBe(300);
+    expect(early.arriveBy!.leaveBy).toBe(plain.arriveBy!.leaveBy - 300);
+    expect(early.timetableEstimate!.arriveAt).toBeLessThanOrEqual(clock("08:25"));
+  });
+
+  it("follows the timetable near the first train, where waits for unrun trains would skew the spread", () => {
+    // The 07:05 is out at 07:08, so leave the entrance at 07:04; the 07:00
+    // ahead of it is the earliest worth leaving for (06:59). No walk
+    // uncertainty in the fixture.
+    const j = arriveByJourney(day, station("xen"), station("yew"), { by: clock("07:10") });
+    expect(j.arriveBy).toMatchObject({ leaveBy: clock("06:59"), leaveTypical: clock("07:04"), fromTimetable: true });
+    // For 07:05 only the first train makes it.
+    const first = arriveByJourney(day, station("xen"), station("yew"), { by: clock("07:05") });
+    expect(first.arriveBy).toMatchObject({ leaveBy: clock("06:59"), leaveTypical: clock("06:59"), fromTimetable: true });
+  });
+
+  it("doesn't tell anyone to leave after the last train, or for a route that can't make it", () => {
+    // AA's last morning trip leaves Xen at 09:00; the late 23:55 is the next.
+    const j = arriveByJourney(day, station("xen"), station("zed"), { by: clock("10:00") });
+    expect(j.timetableEstimate!.boardAt).toBe(clock("09:00"));
+    expect(j.arriveBy!.leaveTypical).toBeLessThanOrEqual(clock("08:59"));
+    expect(j.arriveBy!.leaveBy).toBeLessThanOrEqual(j.arriveBy!.leaveTypical);
+  });
+
+  it("refuses a time before any train gets there, saying when the first does", () => {
+    expect(() => arriveByJourney(day, station("xen"), station("yew"), { by: clock("06:30") })).toThrow(NoServiceError);
+    // The 07:00 is the first, out at 07:03.
+    expect(() => arriveByJourney(day, station("xen"), station("yew"), { by: clock("07:02") })).toThrow(
+      "no train gets from Xen to Yew by 07:02 on 2026-12-07; the first train gets there about 07:03",
+    );
+  });
+
+  it("gives each alternative its own leave-by time", () => {
+    const j = arriveByJourney(day, station("xen"), station("wex"), { by: clock("08:30") });
+    expect(j.alternatives.length).toBeGreaterThan(0);
+    for (const a of j.alternatives) expect(a.leaveBy).toBe(clock("08:30") - a.durationSec.p90);
   });
 });
 

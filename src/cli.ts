@@ -15,6 +15,7 @@ import {
   StationLookupError,
   toJson,
   typicalJourney,
+  arriveByJourney,
 } from "./index.ts";
 import { createMcpServer } from "./mcp.ts";
 import type { Network, Station } from "./network.ts";
@@ -28,19 +29,22 @@ const KEY_URL = "https://datamall.lta.gov.sg/content/datamall/en/request-for-api
 
 const USAGE = `Usage:
   mrtiming                               status and help
-  mrtiming time <from> <to> [options]    typical journey time between stations
+  mrtiming time <from> <to> [options]    typical journey time between stations, or when to leave
   mrtiming walks <station>               estimated walks inside a station
   mrtiming setup                         save your LTA DataMall key
   mrtiming fetch                         download the timetable now
   mrtiming mcp                           run as an MCP server on stdio, for agents
 
 Options for time:
-  --at HH:MM          time of day (default: now in Singapore)
+  --at HH:MM          leave at this time of day (default: now in Singapore)
+  --by HH:MM          arrive by this time instead: says when to leave
+  --early MIN         with --by, extra minutes wanted at the destination (default 0)
   --date YYYY-MM-DD   service date (default: today in Singapore)
   --json              print the answer as JSON
 
 Stations are codes (EW23) or names ("clementi").
-e.g. mrtiming time clementi bugis --at 08:00`;
+e.g. mrtiming time clementi bugis --at 08:00
+     mrtiming time clementi bugis --by 09:00`;
 
 async function main(argv: string[]): Promise<number | "serving"> {
   const { values, positionals } = parseArgs({
@@ -48,6 +52,8 @@ async function main(argv: string[]): Promise<number | "serving"> {
     allowPositionals: true,
     options: {
       at: { type: "string" },
+      by: { type: "string" },
+      early: { type: "string" },
       date: { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -91,7 +97,13 @@ async function main(argv: string[]): Promise<number | "serving"> {
     const from = await pickStation(net, rest[0]!);
     const to = await pickStation(net, rest[1]!);
     const day = await store.day(values.date ?? singaporeToday());
-    const answer = typicalJourney(day, from, to, { at: parseClock(values.at ?? singaporeClock()) });
+    if (values.at && values.by) throw new Error("give --at or --by, not both");
+    if (values.early !== undefined && !values.by) throw new Error("--early only goes with --by");
+    const earlyMin = Number(values.early ?? 0);
+    if (!Number.isFinite(earlyMin) || earlyMin < 0 || earlyMin > 120) throw new Error(`--early takes minutes from 0 to 120, got ${JSON.stringify(values.early)}`);
+    const answer = values.by
+      ? arriveByJourney(day, from, to, { by: parseClock(values.by), earlySec: Math.round(earlyMin * 60) })
+      : typicalJourney(day, from, to, { at: parseClock(values.at ?? singaporeClock()) });
     console.log(values.json ? JSON.stringify(toJson(answer), null, 2) : format(answer, { color: colorLevel(), lines: net.lines }));
     return 0;
   }

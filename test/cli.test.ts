@@ -57,6 +57,17 @@ describe("mrtiming CLI", () => {
     expect(out).toMatch(/^Xen → Zed +Mon 7 Dec · 08:00\n\n\d+ min/);
   });
 
+  it("answers arrive-by and rejects mixed options", async () => {
+    const by = await run(["time", "xen", "zed", "--by", "08:30", "--date", "2026-12-07"], { withTimetable: true });
+    expect(by.code).toBe(0);
+    expect(by.out).toMatch(/^Xen → Zed +Mon 7 Dec · by 08:30\n\nLeave by \d\d:\d\d  to be there by 08:30 nine times in ten/);
+    const both = await run(["time", "xen", "zed", "--by", "08:30", "--at", "08:00", "--date", "2026-12-07"], { withTimetable: true });
+    expect(both.code).not.toBe(0);
+    expect(both.out).toContain("give --at or --by, not both");
+    const early = await run(["time", "xen", "zed", "--early", "5", "--date", "2026-12-07"], { withTimetable: true });
+    expect(early.out).toContain("--early only goes with --by");
+  });
+
   it("refuses setup without a terminal and explains a missing key", async () => {
     expect((await run(["setup"])).code).toBe(1);
     const missing = await run(["time", "a", "b"]);

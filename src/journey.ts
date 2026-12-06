@@ -64,6 +64,29 @@ export interface TypicalJourney {
   stale: boolean;
   /** The date whose timetable answered; differs from `date` only when stale. */
   timetableDate: IsoDate;
+  /**
+   * Set for an arrive-by question. `at` is then the departure the typical
+   * time was sampled around, and `timetableEstimate` the latest run that
+   * arrives in time.
+   */
+  arriveBy?: ArriveBy;
+}
+
+export interface ArriveBy {
+  /** When the rider asked to arrive, seconds after midnight. */
+  by: number;
+  /** Extra time they asked to have at the destination. */
+  earlySec: number;
+  /** Leave the origin's street level by this to arrive in time nine times in ten (the p90 time). */
+  leaveBy: number;
+  /** Leaving at this arrives in time about half the time (the median). */
+  leaveTypical: number;
+  /**
+   * True when the leave-by time comes from the timetable rather than the
+   * journey's spread: near the first train, where the spread counts waits
+   * for trains that aren't running yet.
+   */
+  fromTimetable: boolean;
 }
 
 export interface TimetableEstimate {
@@ -91,6 +114,8 @@ export interface RouteOption {
   route: RouteLeg[];
   changes: number;
   routeShare: number;
+  /** For an arrive-by question: when to leave on this route to make it nine times in ten. */
+  leaveBy?: number;
 }
 
 export interface StationRef {
@@ -120,6 +145,15 @@ const MAX_ALTERNATIVES = 3;
  * wait falls out of the headway at that hour.
  */
 export function typicalJourney(day: ServiceDay, from: Station, to: Station, opts: TypicalOptions): TypicalJourney {
+  return typical(day, from, to, opts).journey;
+}
+
+function typical(
+  day: ServiceDay,
+  from: Station,
+  to: Station,
+  opts: TypicalOptions,
+): { journey: TypicalJourney; spec: RouteSpec; altSpecs: RouteSpec[] } {
   const { net, router } = day;
   const window = opts.windowSec ?? 15 * 60;
   const step = opts.stepSec ?? 30;
@@ -185,38 +219,169 @@ export function typicalJourney(day: ServiceDay, from: Station, to: Station, opts
     routeShare: t.wins / starts.length,
   });
   const primary = option(best);
-  const next = router.follow(best.spec, opts.at);
-  const firstRide = next?.legs.find((l) => l.kind === "ride");
-  const nextRun = next && describe(next.legs, net);
-  const sameShape =
-    nextRun !== undefined &&
-    nextRun.route.length === best.route.length &&
-    nextRun.route.every((l, i) => {
-      const b = best.route[i]!;
-      return l.kind === b.kind && (l.kind !== "ride" || (b.kind === "ride" && l.line === b.line && l.to.code === b.to.code));
-    });
-
-  return {
+  const journey: TypicalJourney = {
     from: ref(from),
     to: ref(to),
     date: day.date,
     at: opts.at,
     ...primary,
     alternatives: kept.slice(1).map(option),
-    timetableEstimate:
-      next && firstRide
-        ? {
-            leaveAt: firstRide.depart - next.accessSec,
-            boardAt: firstRide.depart,
-            arriveAt: next.arrive,
-            ...(sameShape && { rides: nextRun.times.map((t) => ({ boardAt: t.depart, alightAt: t.arrive })) }),
-          }
-        : undefined,
+    timetableEstimate: estimate(router.follow(best.spec, opts.at), best.route, net),
     samples: { served: best.served, total: starts.length },
     stale: day.timetableDate !== day.date || (day.feed.feedEndDate !== undefined && toYmd(day.date) > day.feed.feedEndDate),
     timetableDate: day.timetableDate,
   };
+  return { journey, spec: best.spec, altSpecs: kept.slice(1).map((t) => t.spec) };
 }
+
+/** One timetabled run of `route` as the answer's estimate, with each ride's times when the run splits its trips the same way. */
+function estimate(run: Itinerary | undefined, route: RouteLeg[], net: Network): TimetableEstimate | undefined {
+  const firstRide = run?.legs.find((l) => l.kind === "ride");
+  if (!run || !firstRide) return undefined;
+  const shown = describe(run.legs, net);
+  const sameShape =
+    shown.route.length === route.length &&
+    shown.route.every((l, i) => {
+      const b = route[i]!;
+      return l.kind === b.kind && (l.kind !== "ride" || (b.kind === "ride" && l.line === b.line && l.to.code === b.to.code));
+    });
+  return {
+    leaveAt: firstRide.depart - run.accessSec,
+    boardAt: firstRide.depart,
+    arriveAt: run.arrive,
+    ...(sameShape && { rides: shown.times.map((t) => ({ boardAt: t.depart, alightAt: t.arrive })) }),
+  };
+}
+
+export interface ArriveByOptions {
+  /** Seconds after midnight to be out at street level at the destination. */
+  by: number;
+  /** Extra time wanted at the destination before `by`, in seconds. Default 0. */
+  earlySec?: number;
+}
+
+/**
+ * When to leave to arrive by a time. The journey's own spread is the margin:
+ * leaving `p90` before the target makes it nine times in ten, leaving the
+ * median before makes it about half the time, so there's no fixed buffer
+ * unless the rider asks for one (`earlySec`). The typical time depends on
+ * the hour, so it's sampled around a first guess at the departure and then
+ * again around the refined one. The timetable estimate is the latest run
+ * that arrives in time.
+ */
+export function arriveByJourney(day: ServiceDay, from: Station, to: Station, opts: ArriveByOptions): TypicalJourney {
+  const earlySec = opts.earlySec ?? 0;
+  const target = opts.by - earlySec;
+  if (from.id === to.id) throw new Error(`${from.name} is both the origin and the destination`);
+  const { router, net } = day;
+
+  // The latest start from the origin, by any route, that still gets there in
+  // time. With no cap on waiting, arrival only grows with the start, so a
+  // binary search over the four hours before the target finds it.
+  const arrival = (start: number) => router.earliestArrival(from.platformIds, to.platformIds, start, { maxWaitSec: 6 * 3600 })?.arrive ?? Infinity;
+  let lo = target - 4 * 3600;
+  if (arrival(lo) > target) {
+    const first = arrival(lo);
+    const when = Number.isFinite(first) ? `; the first train gets there about ${formatClock(Math.ceil(first / 60) * 60)}` : "";
+    throw new NoServiceError(from, to, day.date, target, `no train gets from ${from.name} to ${to.name} by ${formatClock(target)} on ${day.date}${when}`);
+  }
+  let hi = target;
+  while (hi - lo > 30) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (arrival(mid) <= target) lo = mid;
+    else hi = mid;
+  }
+  const latestStart = lo;
+
+  // Sample the typical time around the departure it implies; near the last or
+  // first train, where most of a wide window has no service, narrow it.
+  let result: ReturnType<typeof typical> | undefined;
+  for (const [at, windowSec] of [
+    [latestStart - 10 * 60, 15 * 60],
+    [latestStart - 3 * 60, 5 * 60],
+    [latestStart, 60],
+  ] as const) {
+    try {
+      result = typical(day, from, to, { at, windowSec });
+      break;
+    } catch (e) {
+      if (!(e instanceof NoServiceError)) throw e;
+    }
+  }
+  if (!result) throw new NoServiceError(from, to, day.date, latestStart);
+  // Centre the sample on the leave-by time itself where that's earlier.
+  const centre = target - result.journey.durationSec.p90;
+  if (centre < latestStart - 10 * 60) {
+    try {
+      result = typical(day, from, to, { at: centre });
+    } catch (e) {
+      if (!(e instanceof NoServiceError)) throw e;
+    }
+  }
+
+  const { journey } = result;
+  // No route gets there from later than `latestStart`, so search back from it.
+  const latestOn = (spec: RouteSpec): Itinerary | undefined => {
+    for (let start = latestStart; start >= latestStart - 60 * 60; start -= 30) {
+      const it = router.follow(spec, start, { maxWaitSec: 6 * 3600 });
+      if (it && it.arrive <= target) return it;
+    }
+    return undefined;
+  };
+  const margin = (it: Itinerary) => Math.round(Z90 * journeySigma(it, net.walkModel));
+
+  const latest = latestOn(result.spec);
+  const timetableEstimate = estimate(latest, journey.route, net);
+  let leaveBy = target - journey.durationSec.p90;
+  let leaveTypical = target - journey.durationSec.median;
+  let fromTimetable = false;
+  if (latest && timetableEstimate) {
+    // Leaving before the train ahead of the latest run that makes it gains
+    // nothing: its margin is a whole train. Near the first train there's no
+    // train ahead, and the spread (waits for trains not yet running) would
+    // say to leave far too early.
+    const ahead = runBefore(day, result.spec, timetableEstimate);
+    const floor = (ahead?.leaveAt ?? timetableEstimate.leaveAt) - margin(latest);
+    if (floor > leaveBy) {
+      leaveBy = floor;
+      leaveTypical = timetableEstimate.leaveAt;
+      fromTimetable = true;
+    }
+    // Nor is it after the latest run, less the walks' margin: later than that
+    // misses it, and near the last train there's nothing after it.
+    leaveBy = Math.min(leaveBy, timetableEstimate.leaveAt - margin(latest));
+    leaveTypical = Math.min(Math.max(leaveTypical, leaveBy), timetableEstimate.leaveAt);
+  }
+
+  // Each alternative gets the same limit, and is dropped if it can't make it.
+  const alternatives = journey.alternatives.flatMap((a, i) => {
+    const run = latestOn(result.altSpecs[i]!);
+    const board = run?.legs.find((l) => l.kind === "ride")?.depart;
+    if (!run || board === undefined) return [];
+    const leaveAt = board - run.accessSec;
+    return [{ ...a, leaveBy: Math.min(target - a.durationSec.p90, leaveAt - margin(run)) }];
+  });
+
+  return {
+    ...journey,
+    alternatives,
+    timetableEstimate,
+    arriveBy: { by: opts.by, earlySec, leaveBy, leaveTypical, fromTimetable },
+  };
+}
+
+/** The timetabled run of `spec` boarding before `run`, within the 30 minutes a rider would wait. */
+function runBefore(day: ServiceDay, spec: RouteSpec, run: TimetableEstimate): TimetableEstimate | undefined {
+  for (let start = run.leaveAt - 30; start >= run.leaveAt - 30 * 60; start -= 30) {
+    const it = day.router.follow(spec, start);
+    const board = it?.legs.find((l) => l.kind === "ride")?.depart;
+    if (it && board !== undefined && board < run.boardAt) return { leaveAt: board - it.accessSec, boardAt: board, arriveAt: it.arrive };
+  }
+  return undefined;
+}
+
+/** The standard normal's 90th percentile. */
+const Z90 = 1.2816;
 
 /** Standard normal quantiles at the middle of nine equal slices, for spreading a run by its uncertainty. */
 const Z9 = [-1.593, -0.967, -0.589, -0.282, 0, 0.282, 0.589, 0.967, 1.593];
@@ -245,8 +410,8 @@ function journeySigma(it: Itinerary, m: WalkModel): number {
 }
 
 export class NoServiceError extends Error {
-  constructor(from: Station, to: Station, date: IsoDate, at: number) {
-    super(`no regular trains from ${from.name} to ${to.name} around ${formatClock(at)} on ${date} (outside service hours)`);
+  constructor(from: Station, to: Station, date: IsoDate, at: number, message?: string) {
+    super(message ?? `no regular trains from ${from.name} to ${to.name} around ${formatClock(at)} on ${date} (outside service hours)`);
     this.name = "NoServiceError";
   }
 }

@@ -22,6 +22,16 @@ async function connect() {
 }
 
 describe("MCP server", () => {
+  it("answers arrive_by with when to leave", async () => {
+    const client = await connect();
+    const res = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", arrive_by: "08:30", early_minutes: 5, date: DATE_WEEKDAY } });
+    expect(res.isError).toBeFalsy();
+    expect((res.content as { text: string }[])[0]!.text).toContain("to be there by 08:25 (5 min early) nine times in ten");
+    expect(res.structuredContent).toMatchObject({ arriveBy: { by: "08:30", earlyMinutes: 5 } });
+    const both = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", at: "08:00", arrive_by: "08:30" } });
+    expect(both.isError).toBe(true);
+  });
+
   it("lists its read-only tools", async () => {
     const client = await connect();
     const { tools } = await client.listTools();

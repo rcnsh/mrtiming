@@ -4,7 +4,7 @@ Singapore MRT and LRT journey-time API and MCP server, self-hosted with your own
 
 ## State
 
-Core library, CLI and stdio MCP server work end to end: station-to-station typical time (median, p10 to p90) with alternative routes, on the real feed. Walks inside stations come from the walk model in `src/walks.ts` (positions and rough depths from the feed, seven constants); there is deliberately no per-station corrections file. Not built yet: arrive-by, coordinates, disruptions and the Worker. Packaged for npm as `mrtiming` (CLI, MCP server via `mrtiming mcp`, library); plain `mrtiming` prints status and help.
+Core library, CLI and stdio MCP server work end to end: station-to-station typical time (median, p10 to p90) with alternative routes, on the real feed. Walks inside stations come from the walk model in `src/walks.ts` (positions and rough depths from the feed, seven constants); there is deliberately no per-station corrections file. Arrive-by (`--by`, `arrive_by`) says when to leave, with the journey's p90 as the margin (`arriveByJourney`). Not built yet: coordinates, disruptions and the Worker. Packaged for npm as `mrtiming` (CLI, MCP server via `mrtiming mcp`, library); plain `mrtiming` prints status and help.
 
 ## Layout and commands
 

@@ -54,7 +54,7 @@ describe("mrtiming CLI", () => {
   it("answers time from a cached timetable", async () => {
     const { code, out } = await run(["time", "xen", "zed", "--at", "08:00", "--date", "2026-12-07"], { withTimetable: true });
     expect(code).toBe(0);
-    expect(out).toMatch(/^Xen -> Zed, Mon, 7 Dec 08:00: \d+ min/);
+    expect(out).toMatch(/^Xen → Zed +Mon 7 Dec · 08:00\n\n\d+ min/);
   });
 
   it("refuses setup without a terminal and explains a missing key", async () => {

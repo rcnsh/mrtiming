@@ -19,9 +19,17 @@ How long does it take to get from X to Y on the Singapore MRT? mrtiming answers 
 
 ```
 $ npx mrtiming time clementi bugis --at 08:00 --date 2026-12-07
-Clementi -> Bugis, Mon, 7 Dec 08:00: 32 min (30-34)
-  EW  Clementi (EW23) -> Bugis (EW12), 11 stops, 26 min, towards Pasir Ris
-Timetable estimate: leave 08:00, board 08:02, arrive about 08:30
+Clementi → Bugis                         Mon 7 Dec · 08:00
+
+32 min  usually 30–34 · no changes
+
+  08:02  ● Clementi EW23
+         ┃   EW  towards Pasir Ris · 11 stops · 26 min
+  08:28  ● Bugis EW12
+
+Leave the entrance at 08:00, out at street level about 08:30
+
+Walk times are estimates · timetable, not live trains
 ```
 
 - Every MRT and LRT station, from LTA's official GTFS timetable

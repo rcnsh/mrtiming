@@ -33,7 +33,7 @@ describe("MCP server", () => {
     const client = await connect();
     const res = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", at: "08:00", date: DATE_WEEKDAY } });
     expect(res.isError).toBeFalsy();
-    expect((res.content as { text: string }[])[0]!.text).toMatch(/^Xen -> Wex, Mon, 7 Dec 08:00: \d+ min/);
+    expect((res.content as { text: string }[])[0]!.text).toMatch(/^Xen → Wex +Mon 7 Dec · 08:00\n\n\d+ min/);
     expect(res.structuredContent).toMatchObject({
       from: { id: "xen" },
       to: { id: "wex" },

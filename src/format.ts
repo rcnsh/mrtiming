@@ -2,32 +2,174 @@ import { formatClock, type RouteLeg, type RouteOption, type TypicalJourney } fro
 
 const min = (sec: number) => Math.round(sec / 60);
 
-/** Plain-text answer: headline, route, timetable estimate and caveats. */
-export function format(j: TypicalJourney): string {
-  const d = j.durationSec;
-  const lines = [
-    `${j.from.name} -> ${j.to.name}, ${dayLabel(j.date)} ${formatClock(j.at)}: ${min(d.median)} min (${min(d.p10)}-${min(d.p90)})`,
-  ];
-  lines.push(...routeLines(j.route));
-  const e = j.timetableEstimate;
-  if (e) lines.push(`Timetable estimate: leave ${formatClock(e.leaveAt)}, board ${formatClock(e.boardAt)}, arrive about ${formatClock(e.arriveAt)}`);
-  for (const alt of j.alternatives) {
-    const d = alt.durationSec;
-    lines.push(`Alternative, ${changesLabel(alt.changes)}: ${min(d.median)} min (${min(d.p10)}-${min(d.p90)})`);
-    lines.push(...routeLines(alt.route));
-  }
-  for (const note of notes(j)) lines.push(`Note: ${note}`);
-  return lines.join("\n");
+/**
+ * How much colour the terminal takes: none (a pipe, `NO_COLOR`, an MCP
+ * client), the basic terminal colours (each line gets the one nearest its
+ * hue), or 24-bit, which shows each line in its own colour from the feed.
+ */
+export type ColorLevel = "none" | "basic" | "truecolor";
+
+export interface FormatOptions {
+  color?: ColorLevel;
+  /** Line colours by short name (`EW`), from the feed's routes. Without them lines get no colour. */
+  lines?: ReadonlyMap<string, { color: string; textColor: string }>;
 }
 
-function routeLines(route: RouteLeg[]): string[] {
-  return route.map((leg) =>
-    leg.kind === "ride"
-      ? `  ${leg.line}  ${leg.from.name} (${leg.from.code}) -> ${leg.to.name} (${leg.to.code}), ${leg.stops} stop${leg.stops === 1 ? "" : "s"}, ${min(leg.rideSec)} min, ${direction(leg.towards)}`
-      : leg.walkSec === 0
-        ? `  change train at ${leg.at.name}, same platform`
-        : `  change at ${leg.at.name}: ${leg.fromLine} -> ${leg.toLine}, ~${min(leg.walkSec)} min walk`,
-  );
+/**
+ * The answer as text: the time and range, the next timetabled run as a
+ * timeline of stations with clock times, any alternatives on a line each,
+ * and the caveats. Plain text unless `color` says the terminal takes colour.
+ */
+export function format(j: TypicalJourney, opts: FormatOptions = {}): string {
+  const st = styler(opts);
+  const d = j.durationSec;
+  const out: string[] = [];
+
+  const title = `${j.from.name} → ${j.to.name}`;
+  const when = `${dayLabel(j.date)} · ${formatClock(j.at)}`;
+  out.push(st.bold(title) + " ".repeat(Math.max(4, 58 - title.length - when.length)) + st.dim(when), "");
+
+  const range = min(d.p10) === min(d.p90) ? "" : `usually ${min(d.p10)}–${min(d.p90)} · `;
+  out.push(`${st.bold(`${min(d.median)} min`)}  ${st.dim(range + changesLabel(j.changes))}`, "");
+
+  out.push(...timeline(j, st), "");
+
+  const e = j.timetableEstimate;
+  if (e) out.push(st.dim(`Leave the entrance at ${formatClock(e.leaveAt)}, out at street level about ${formatClock(e.arriveAt)}`), "");
+
+  j.alternatives.forEach((alt, i) => {
+    const d = alt.durationSec;
+    const rides = alt.route.flatMap((leg) => (leg.kind === "ride" ? [st.badge(leg.line)] : [st.dim(leg.at.name)]));
+    out.push(`${st.dim(i === 0 ? "Also  " : "      ")}${st.bold(`${min(d.median)} min`)} ${st.dim(`(${min(d.p10)}–${min(d.p90)}) · ${changesLabel(alt.changes)}`)}  ${rides.join(" ")}`);
+  });
+  if (j.alternatives.length) out.push("");
+
+  for (const w of warnings(j)) out.push(st.warn(w));
+  out.push(st.faint("Walk times are estimates · timetable, not live trains"));
+  return out.join("\n");
+}
+
+/**
+ * Stations down the page with the line ridden between them. Clock times come
+ * from the next timetabled run: boarding at the origin and each change, and
+ * arriving on the platform at the destination.
+ */
+function timeline(j: TypicalJourney, st: Styler): string[] {
+  const rides = j.route.filter((l): l is Extract<RouteLeg, { kind: "ride" }> => l.kind === "ride");
+  const times = j.timetableEstimate?.rides;
+  // Each station with its platform codes: arriving and leaving at a change.
+  const stations = rides.map((leg, r) => ({
+    name: leg.from.name,
+    codes: r === 0 ? leg.from.code : `${rides[r - 1]!.to.code} → ${leg.from.code}`,
+  }));
+  stations.push({ name: rides.at(-1)!.to.name, codes: rides.at(-1)!.to.code });
+  const width = Math.max(...stations.map((s) => s.name.length + 1 + s.codes.length));
+  const station = (s: { name: string; codes: string }, after = "") =>
+    after ? `${st.bold(s.name)} ${st.dim(s.codes)}${" ".repeat(width + 4 - s.name.length - 1 - s.codes.length)}${after}` : `${st.bold(s.name)} ${st.dim(s.codes)}`;
+  const clock = (sec: number | undefined) => (sec === undefined ? "       " : st.time(formatClock(sec)) + "  ");
+  const out: string[] = [];
+  j.route.forEach((leg, i) => {
+    if (leg.kind === "transfer") return;
+    const r = rides.indexOf(leg);
+    const before = j.route[i - 1];
+    const change =
+      before?.kind === "transfer" ? st.dim(before.walkSec === 0 ? "same platform" : `walk ~${Math.max(1, min(before.walkSec))} min`) : "";
+    out.push(`  ${clock(times?.[r]?.boardAt)}${st.line(leg.line, "●")} ${station(stations[r]!, change)}`);
+    const stops = `${leg.stops} stop${leg.stops === 1 ? "" : "s"}`;
+    // With clock times shown, the ride time is the gap between them (clocks drop
+    // the seconds), so the two always agree.
+    const t = times?.[r];
+    const rideMin = t ? Math.floor(t.alightAt / 60) - Math.floor(t.boardAt / 60) : min(leg.rideSec);
+    out.push(`         ${st.line(leg.line, "┃")}  ${st.badge(leg.line)} ${st.dim(`${direction(leg.towards)} · ${stops} · ${rideMin} min`)}`);
+  });
+  const last = rides.at(-1)!;
+  out.push(`  ${clock(times?.at(-1)?.alightAt)}${st.line(last.line, "●")} ${station(stations.at(-1)!)}`);
+  return out;
+}
+
+/** Caveats that change what to do, shown in full; the standing ones are the footer. */
+function warnings(j: TypicalJourney): string[] {
+  const out: string[] = [];
+  const close = closeAlternative(j);
+  if (close) out.push(close);
+  if (j.samples.served < j.samples.total) {
+    out.push(`No train for ${j.samples.total - j.samples.served} of ${j.samples.total} sampled start times; this is near the start or end of service.`);
+  }
+  if (j.stale) {
+    out.push(`The date is past the last day of LTA's timetable and no newer one is published, so this uses the timetable for ${j.timetableDate}.`);
+  }
+  return out;
+}
+
+interface Styler {
+  bold(s: string): string;
+  dim(s: string): string;
+  faint(s: string): string;
+  time(s: string): string;
+  warn(s: string): string;
+  /** Text in the line's colour. */
+  line(line: string, s: string): string;
+  /** The line's code on its colour, ` EW `, padded the same without colour. */
+  badge(line: string): string;
+}
+
+const sgr = (open: string, close: string) => (s: string) => `\x1b[${open}m${s}\x1b[${close}m`;
+
+function styler({ color = "none", lines }: FormatOptions): Styler {
+  if (color === "none") {
+    const id = (s: string) => s;
+    return { bold: id, dim: id, faint: id, time: id, warn: id, line: (_l, s) => s, badge: (l) => ` ${l} ` };
+  }
+  const rgb = (hex: string) => [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+  const basic = (hex: string, base: number) => {
+    const i = nearestAnsi(rgb(hex));
+    return String(i < 8 ? base + i : base + 60 + i - 8);
+  };
+  const fg = (hex: string) => (color === "truecolor" ? `38;2;${rgb(hex).join(";")}` : basic(hex, 30));
+  // A line drawn in basic black would vanish on a dark terminal; badge text may be black.
+  const lineFg = (hex: string) => (fg(hex) === "30" ? "90" : fg(hex));
+  const bg = (hex: string) => (color === "truecolor" ? `48;2;${rgb(hex).join(";")}` : basic(hex, 40));
+  const colours = (line: string) => {
+    const c = lines?.get(line);
+    return c && /^[0-9a-f]{6}$/i.test(c.color) ? { color: c.color, text: /^[0-9a-f]{6}$/i.test(c.textColor) ? c.textColor : "ffffff" } : undefined;
+  };
+  return {
+    bold: sgr("1", "22"),
+    dim: sgr("2", "22"),
+    faint: sgr("2;3", "23;22"),
+    time: sgr("1;33", "39;22"),
+    warn: sgr("33", "39"),
+    line: (line, s) => {
+      const c = colours(line);
+      return c ? sgr(`1;${lineFg(c.color)}`, "39;22")(s) : s;
+    },
+    badge: (line) => {
+      const c = colours(line);
+      return c ? sgr(`1;${bg(c.color)};${fg(c.text)}`, "39;49;22")(` ${line} `) : sgr("1;7", "27;22")(` ${line} `);
+    },
+  };
+}
+
+/**
+ * The basic terminal colour nearest in hue, as its index: 1 red, 2 green,
+ * 3 yellow, 4 blue, 5 magenta, 6 cyan; greys are 0 black, 8 bright black or
+ * 15 bright white by lightness. Hue, not
+ * RGB distance, because terminal palettes differ and a muted line colour like
+ * the North East line's purple is closer to grey than to any basic magenta.
+ */
+function nearestAnsi([r, g, b]: [number, number, number]): number {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max < 60) return 0;
+  if ((max - min) / max < 0.25) return max > 170 ? 15 : 8;
+  const d = max - min;
+  const h = (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60;
+  if (h < 20 || h >= 330) return 1;
+  if (h < 70) return 3;
+  if (h < 165) return 2;
+  if (h < 200) return 6;
+  if (h < 260) return 4;
+  return 5;
 }
 
 function changesLabel(n: number): string {
@@ -50,24 +192,20 @@ export function direction(headsign: string): string {
  * these travel in it too rather than living only in the text answer.
  */
 export function notes(j: TypicalJourney): string[] {
-  const out: string[] = [];
-  const close = j.alternatives.find((a) => a.durationSec.median - j.durationSec.median <= 120);
-  if (close) {
-    out.push(`An alternative with ${changesLabel(close.changes)} is within ${Math.max(1, min(close.durationSec.median - j.durationSec.median))} min of the fastest route; either is reasonable.`);
-  }
-  if (j.samples.served < j.samples.total) {
-    out.push(`No train for ${j.samples.total - j.samples.served} of ${j.samples.total} sampled start times; this is near the start or end of service.`);
-  }
-  if (j.stale) {
-    out.push(`The date is past the last day of LTA's timetable and no newer one is published, so this uses the timetable for ${j.timetableDate}.`);
-  }
+  const out = warnings(j);
   out.push("Walks inside stations are estimated from platform positions and depths, not measured; the range allows for that.");
   out.push("Timetable estimate, not live train positions.");
   return out;
 }
 
+function closeAlternative(j: TypicalJourney): string | undefined {
+  const close = j.alternatives.find((a) => a.durationSec.median - j.durationSec.median <= 120);
+  if (!close) return undefined;
+  return `An alternative with ${changesLabel(close.changes)} is within ${Math.max(1, min(close.durationSec.median - j.durationSec.median))} min of the fastest route; either is reasonable.`;
+}
+
 function dayLabel(date: string): string {
-  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-SG", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-SG", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).replace(",", "");
 }
 
 /**
@@ -101,7 +239,14 @@ export function toJson(j: TypicalJourney) {
       changes: a.changes,
       routeShare: Math.round(a.routeShare * 100) / 100,
     })),
-    timetableEstimate: e ? { leaveAt: formatClock(e.leaveAt), boardAt: formatClock(e.boardAt), arriveAt: formatClock(e.arriveAt) } : null,
+    timetableEstimate: e
+      ? {
+          leaveAt: formatClock(e.leaveAt),
+          boardAt: formatClock(e.boardAt),
+          arriveAt: formatClock(e.arriveAt),
+          ...(e.rides && { rides: e.rides.map((r) => ({ boardAt: formatClock(r.boardAt), alightAt: formatClock(r.alightAt) })) }),
+        }
+      : null,
     samples: j.samples,
     stale: j.stale,
     timetableDate: j.timetableDate,

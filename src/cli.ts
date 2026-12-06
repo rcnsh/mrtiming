@@ -2,9 +2,11 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import type { WriteStream } from "node:tty";
 import { parseArgs } from "node:util";
 import {
   format,
+  type ColorLevel,
   parseClock,
   parseFeedZip,
   resolveStation,
@@ -90,7 +92,7 @@ async function main(argv: string[]): Promise<number | "serving"> {
     const to = await pickStation(net, rest[1]!);
     const day = await store.day(values.date ?? singaporeToday());
     const answer = typicalJourney(day, from, to, { at: parseClock(values.at ?? singaporeClock()) });
-    console.log(values.json ? JSON.stringify(toJson(answer), null, 2) : format(answer));
+    console.log(values.json ? JSON.stringify(toJson(answer), null, 2) : format(answer, { color: colorLevel(), lines: net.lines }));
     return 0;
   }
 
@@ -103,6 +105,21 @@ async function main(argv: string[]): Promise<number | "serving"> {
 
   console.error(`unknown command: ${cmd}`);
   return usageError();
+}
+
+/**
+ * What stdout takes: none when piped or under `NO_COLOR`, 24-bit where the
+ * terminal says so. `FORCE_COLOR` (1 to 3) forces it, for `| less -R`.
+ */
+function colorLevel(): ColorLevel {
+  const force = process.env.FORCE_COLOR;
+  if (force !== undefined && !process.env.NO_COLOR) {
+    if (force === "0" || force === "false") return "none";
+    return force === "3" ? "truecolor" : "basic";
+  }
+  const out = process.stdout as Partial<WriteStream>;
+  if (!out.isTTY || !out.hasColors?.()) return "none";
+  return out.hasColors(2 ** 24) ? "truecolor" : "basic";
 }
 
 function usageError(): number {

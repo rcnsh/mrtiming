@@ -1,6 +1,6 @@
 {
   "name": "mrtiming",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Singapore MRT and LRT journey times from LTA's GTFS timetable, as a CLI, MCP server and library",
   "license": "MIT",
   "type": "module",

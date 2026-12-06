@@ -73,13 +73,19 @@ Leave out `env` if you've run `mrtiming setup`.
 
 ### Remote MCP on Cloudflare
 
-Clients that can't start a local process, such as the Claude web and mobile apps (Settings → Connectors → add a custom connector), need a remote server. The repo deploys one to your Cloudflare account as a Worker: the same tools over Streamable HTTP at `https://<your-domain>/mcp`, with the timetable kept in R2 and refreshed by a daily cron.
+Clients that can't start a local process, such as the Claude web and mobile apps (Settings → Connectors → add a custom connector), need a remote server. The repo deploys one to your Cloudflare account as a Worker: the same tools over Streamable HTTP at `/mcp`, with the timetable kept in R2 and refreshed by a daily cron.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/rcnsh/mrtiming)
+
+The button copies the repo to your GitHub or GitLab account, creates the R2 bucket, asks for your DataMall key and deploys the Worker, which then answers at `https://mrtiming.<your-subdomain>.workers.dev/mcp`. Pushes to your copy redeploy it.
+
+To deploy from a clone instead, on a custom domain:
 
 ```sh
 git clone https://github.com/rcnsh/mrtiming && cd mrtiming && pnpm install
 echo 'LTA_ACCOUNT_KEY=your-key' > .dev.vars
 echo 'mrtiming.example.com' > .domain.local   # a hostname on a zone in your account
-pnpm exec cf auth login                        # once
+pnpm exec wrangler login                       # once
 scripts/deploy
 ```
 

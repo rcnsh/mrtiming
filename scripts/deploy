@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Deploys the mrtiming Worker (remote MCP at https://<domain>/mcp) to your
-# Cloudflare account with `cf deploy`. Creates the R2 bucket on first deploy.
+# Cloudflare account with `wrangler deploy`, creating the R2 bucket if needed.
 #
 # The hostname comes from MRTIMING_DOMAIN, or else the gitignored .domain.local
 # (one line, e.g. mrtiming.example.com, on a zone in your account). It is the
-# Worker's only address (workers.dev is off), and a deploy detaches any custom
-# domain it isn't given, so without one this refuses to run.
+# Worker's only address: wrangler.jsonc turns workers.dev on for the Deploy to
+# Cloudflare button, and this deploys from a copy with it off. Without a domain
+# the Worker would be unreachable, so this refuses to run.
 # The DataMall key is uploaded from .dev.vars (LTA_ACCOUNT_KEY=...).
 #   scripts/deploy
 set -euo pipefail
@@ -17,14 +18,25 @@ if [ -z "${MRTIMING_DOMAIN:-}" ]; then
 	echo "no custom domain: set MRTIMING_DOMAIN or write it to .domain.local" >&2
 	exit 1
 fi
-export MRTIMING_DOMAIN
 if ! grep -qE '^LTA_ACCOUNT_KEY=["'\'']?[^[:space:]"'\'']' .dev.vars 2>/dev/null; then
 	echo "no LTA_ACCOUNT_KEY in .dev.vars: put your DataMall key there" >&2
 	exit 1
 fi
-# cf lets the shell environment override the file, even with an empty value.
+# The copy sits next to wrangler.jsonc so its relative paths still resolve.
+config=.wrangler.deploy.jsonc
+trap 'rm -f "$config"' EXIT
+sed 's/"workers_dev": true/"workers_dev": false/' wrangler.jsonc > "$config"
+if ! grep -q '"workers_dev": false' "$config"; then
+	echo "couldn't turn workers.dev off: wrangler.jsonc has no \"workers_dev\": true line" >&2
+	exit 1
+fi
+bucket=$(sed -n 's/.*"bucket_name": "\([^"]*\)".*/\1/p' wrangler.jsonc)
+if ! pnpm exec wrangler r2 bucket info "$bucket" >/dev/null 2>&1; then
+	pnpm exec wrangler r2 bucket create "$bucket"
+fi
+# Values in the shell environment override the file, even empty ones.
 unset LTA_ACCOUNT_KEY
-pnpm exec cf deploy --secrets-file .dev.vars
+pnpm exec wrangler deploy --config "$config" --domain "$MRTIMING_DOMAIN" --secrets-file .dev.vars
 code=
 for _ in 1 2 3 4 5 6; do
 	code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$MRTIMING_DOMAIN/" || true)

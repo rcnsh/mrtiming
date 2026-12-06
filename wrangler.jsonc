@@ -1,0 +1,17 @@
+// The Worker: remote MCP at /mcp. Deploy your own with scripts/deploy (custom
+// domain, workers.dev off) or with the README's Deploy to Cloudflare button,
+// which has no custom domain and so needs workers.dev on, as set here.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mrtiming",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "public" },
+  // 03:00 in Singapore, after the last trains.
+  "triggers": { "crons": ["0 19 * * *"] },
+  "r2_buckets": [{ "binding": "TIMETABLE", "bucket_name": "mrtiming" }],
+  "secrets": { "required": ["LTA_ACCOUNT_KEY"] },
+  "observability": { "enabled": true }
+}

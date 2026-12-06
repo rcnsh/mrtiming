@@ -21,6 +21,16 @@
   },
   "bugs": "https://github.com/rcnsh/mrtiming/issues",
   "packageManager": "pnpm@12.14.0",
+  "cloudflare": {
+    "bindings": {
+      "LTA_ACCOUNT_KEY": {
+        "description": "Your LTA DataMall `AccountKey`. It's free: [request one here](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html)."
+      },
+      "TIMETABLE": {
+        "description": "Holds LTA's timetable zip, refreshed daily by the Worker's cron."
+      }
+    }
+  },
   "engines": {
     "node": ">=22"
   },
@@ -47,15 +57,13 @@
     "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "2.0.0-rc.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^26.6.11",
-    "cf": "1.0.0-rc.6",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "typescript": "^7.0.2",
-    "vite": "8.3.5",
     "vitest": "^5.1.2",
+    "wrangler": "4.171.0",
     "zod": "^4.6.7"
   }
 }

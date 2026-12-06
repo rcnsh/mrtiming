@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { IsoDate } from "../calendar.ts";
 import { downloadTrainSchedule } from "../gtfs/datamall.ts";
+import { parseCsv } from "../gtfs/csv.ts";
 import { parseFeedZip, type Feed } from "../gtfs/feed.ts";
+import { strFromU8, unzipSync } from "fflate";
 import { ServiceDay } from "../journey.ts";
 import { buildNetwork, type Network } from "../network.ts";
 import type { WalkModel } from "../walks.ts";
@@ -50,6 +52,30 @@ export class FeedStore {
     this.maxAgeMs = opts.maxAgeMs ?? 86_400_000;
     this.walkModel = opts.walkModel;
     this.log = opts.log ?? ((m) => console.error(m));
+  }
+
+  /**
+   * What's cached on disk, without parsing the whole feed: when it was
+   * downloaded and the last day it has data for. Undefined when there's no zip.
+   */
+  async info(): Promise<{ mtimeMs: number; feedEndDate: string | undefined; unreadable?: true } | undefined> {
+    let mtimeMs: number;
+    let zip: Uint8Array;
+    try {
+      mtimeMs = (await stat(this.zipPath)).mtimeMs;
+      zip = await readFile(this.zipPath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw e;
+    }
+    let text: Uint8Array | undefined;
+    try {
+      text = Object.values(unzipSync(zip, { filter: (f) => f.name.endsWith("feed_info.txt") }))[0];
+    } catch {
+      return { mtimeMs, feedEndDate: undefined, unreadable: true };
+    }
+    const feedEndDate = text ? parseCsv(strFromU8(text))[0]?.feed_end_date || undefined : undefined;
+    return { mtimeMs, feedEndDate };
   }
 
   /** Download the timetable now and drop anything cached in memory. */
@@ -100,7 +126,7 @@ export class FeedStore {
   }
 
   private async fetchToDisk(): Promise<Uint8Array> {
-    if (!this.accountKey) throw new Error("set LTA_ACCOUNT_KEY to download LTA's timetable");
+    if (!this.accountKey) throw new Error("no LTA DataMall key: run `mrtiming setup`, or set LTA_ACCOUNT_KEY");
     const zip = await downloadTrainSchedule(this.accountKey);
     parseFeedZip(zip); // refuse to replace a good zip with a broken one
     await mkdir(this.dataDir, { recursive: true });
@@ -142,3 +168,4 @@ export class FeedStore {
     return { feed, net: buildNetwork(feed, this.walkModel), mtimeMs };
   }
 }
+

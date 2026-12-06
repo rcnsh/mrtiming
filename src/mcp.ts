@@ -16,15 +16,13 @@ export interface TimetableSource {
   day(date: IsoDate): Promise<ServiceDay>;
 }
 
-const VERSION = "0.0.0";
-
 const INSTRUCTIONS = `Singapore MRT and LRT journey times from LTA's official GTFS timetable.
 journey_time gives the typical door-to-door time (station entrance to exit) as a median with a p10 to p90 range, the route, and the next timetabled departure. Times are Singapore time. It is a timetable model: there are no live train positions, so never present the estimate as a live countdown.
 Each answer's notes list its caveats (estimated walk times, a stale timetable, start or end of service, a close second route); pass on the ones that matter to the user.
 Stations are station codes (EW23) or names ("clementi", typos tolerated). Use find_station when a name is ambiguous. MRT and LRT only, no buses.`;
 
-export function createMcpServer(source: TimetableSource): McpServer {
-  const server = new McpServer({ name: "mrtiming", version: VERSION }, { instructions: INSTRUCTIONS });
+export function createMcpServer(source: TimetableSource, version = "0.0.0"): McpServer {
+  const server = new McpServer({ name: "mrtiming", version }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
     "journey_time",

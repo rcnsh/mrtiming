@@ -22,6 +22,12 @@ describe("FeedStore", () => {
     expect(await store.day(DATE_WEEKDAY)).toBe(await store.day(DATE_WEEKDAY));
   });
 
+  it("summarises the cached zip without parsing it all", async () => {
+    const store = new FeedStore({ dataDir: await dirWithZip(), log: () => {} });
+    expect(await store.info()).toMatchObject({ feedEndDate: "20261231" });
+    expect(await new FeedStore({ dataDir: await mkdtemp(join(tmpdir(), "mrtiming-")) }).info()).toBeUndefined();
+  });
+
   it("serves an old zip when it has no key to refresh with", async () => {
     const dir = await dirWithZip();
     const old = new Date(Date.now() - 7 * 86_400_000);
@@ -32,8 +38,8 @@ describe("FeedStore", () => {
 
   it("explains a missing zip without a key, and retries next call", async () => {
     const store = new FeedStore({ dataDir: await mkdtemp(join(tmpdir(), "mrtiming-")), log: () => {} });
-    await expect(store.network()).rejects.toThrow(/LTA_ACCOUNT_KEY/);
-    await expect(store.network()).rejects.toThrow(/LTA_ACCOUNT_KEY/);
+    await expect(store.network()).rejects.toThrow(/mrtiming setup/);
+    await expect(store.network()).rejects.toThrow(/mrtiming setup/);
   });
 });
 

@@ -33,7 +33,7 @@ Coming next: arrive-by, coordinate-to-coordinate journeys, routing around disrup
 
 ## Quick start
 
-mrtiming runs on your own free [LTA DataMall](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html) key and Node 22 or later.
+mrtiming is on npm as [`mrtiming`](https://www.npmjs.com/package/mrtiming). It runs on your own free [LTA DataMall](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html) key and Node 22 or later.
 
 ```sh
 npx mrtiming setup                    # paste your key; it's checked and saved
@@ -62,6 +62,10 @@ Two read-only tools: `journey_time` (`from`, `to`, and optional `at` as HH:MM an
 Leave out `env` if you've run `mrtiming setup`.
 
 ## Library
+
+```sh
+npm install mrtiming
+```
 
 ```ts
 import { buildNetwork, parseFeedZip, resolveStation, ServiceDay, typicalJourney, format } from "mrtiming";

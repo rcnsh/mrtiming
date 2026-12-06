@@ -4,7 +4,16 @@
   "description": "Singapore MRT and LRT journey times from LTA's GTFS timetable, as a CLI, MCP server and library",
   "license": "MIT",
   "type": "module",
-  "keywords": ["singapore", "mrt", "lrt", "gtfs", "journey-planner", "mcp", "lta", "datamall"],
+  "keywords": [
+    "singapore",
+    "mrt",
+    "lrt",
+    "gtfs",
+    "journey-planner",
+    "mcp",
+    "lta",
+    "datamall"
+  ],
   "homepage": "https://github.com/rcnsh/mrtiming#readme",
   "repository": {
     "type": "git",
@@ -16,7 +25,7 @@
     "node": ">=22"
   },
   "bin": {
-    "mrtiming": "./dist/cli.js"
+    "mrtiming": "dist/cli.js"
   },
   "exports": {
     ".": {
@@ -26,7 +35,9 @@
     "./package.json": "./package.json"
   },
   "types": "./dist/types/index.d.ts",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "cli": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts",
     "mcp": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts mcp",

@@ -81,9 +81,14 @@ When an alert or trip update arrives, re-route around the affected stretch and a
 
 ## Shape
 
-- One core TypeScript library: graph build, routing, the time model.
-- v1 wrappers:
-  - local MCP over stdio: `npx mrtiming` with `LTA_ACCOUNT_KEY` set, nothing to host. Two read-only tools: `journey_time` (text answer plus structured JSON in whole minutes and `HH:MM` times, with caveats as `notes` sentences because some clients, Claude Code among them, show the model only the JSON) and `find_station` (candidates for an ambiguous name). The timetable zip lives in `$MRTIMING_DATA`, default `~/.cache/mrtiming`, so it works from any directory, and is re-downloaded when over a day old; a failed refresh keeps serving the old zip.
+- One npm package, `mrtiming`, that is three things: a CLI, an MCP server and a library (0.x, so its API may still change; the Worker uses it too).
+- **Plain `npx mrtiming` prints status and help**: whether a DataMall key was found, whether the timetable is cached and how old it is, then the commands. People try the bare command first, and a server waiting silently on stdin looks broken. Detecting a terminal versus a pipe was rejected as magic: `mrtiming | head` would start a server, and a client that runs commands in a pseudo-terminal would get help text.
+- **Agents run `npx -y mrtiming mcp`.** MCP configs are copied from the README, so the extra argument costs nothing.
+- **The CLI answers one question per command and exits**, the same for people, scripts and agents. There is no interactive mode. Prompts appear only at a terminal, in two places: `mrtiming setup` (and plain `mrtiming` when no key is found) asks for the DataMall key, checks it by downloading the timetable, and saves it to `~/.config/mrtiming/config.json` (owner-only permissions; `LTA_ACCOUNT_KEY` takes precedence); and an ambiguous station name offers a numbered choice. Without a terminal, ambiguity is an error listing the candidates.
+- **Published as bundled JavaScript.** Node won't strip types inside `node_modules`, so `scripts/build.ts` bundles `dist/cli.js` and `dist/index.js` with esbuild, with every dependency inlined (the MCP SDK alone pulls in Express, Hono and AJV), so `npx` downloads one package of about 270 kB with no dependencies. `tsc` writes declarations to `dist/types`. Development still runs the `.ts` sources directly. Node 22 or later.
+- **Releases** go out from a `v*` tag through GitHub Actions with npm provenance; CI typechecks, tests and builds every push and checks the built CLI on Node 22.
+- Wrappers:
+  - local MCP over stdio: `npx -y mrtiming mcp`, with the key from `mrtiming setup` or `LTA_ACCOUNT_KEY`, nothing to host. Two read-only tools: `journey_time` (text answer plus structured JSON in whole minutes and `HH:MM` times, with caveats as `notes` sentences because some clients, Claude Code among them, show the model only the JSON) and `find_station` (candidates for an ambiguous name). The timetable zip lives in `$MRTIMING_DATA`, default `~/.cache/mrtiming`, so it works from any directory, and is re-downloaded when over a day old; a failed refresh keeps serving the old zip.
   - The server factory (`createMcpServer`) takes a narrow timetable source rather than files, so the Worker serves the same tools from R2.
   - Cloudflare Worker serving REST and remote MCP, with a cron that rebuilds the graph into R2
 - A Docker image only if someone asks.

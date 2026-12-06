@@ -1,24 +1,24 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" height="64" alt="mrtiming">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rcnsh/mrtiming/main/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/rcnsh/mrtiming/main/assets/logo-light.svg" height="64" alt="mrtiming">
   </picture>
 </p>
 
 <p align="center">Singapore MRT and LRT journey times, for you and your agents.</p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-009645" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A524-D42E12" alt="Node 24 or later">
-  <img src="https://img.shields.io/badge/status-early-6b6f73" alt="Status: early">
+  <a href="https://github.com/rcnsh/mrtiming/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-009645" alt="MIT license"></a>
+  <a href="https://www.npmjs.com/package/mrtiming"><img src="https://img.shields.io/npm/v/mrtiming?color=D42E12" alt="npm version"></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A522-6b6f73" alt="Node 22 or later">
 </p>
 
 ## About
 
-How long does it take to get from X to Y on the Singapore MRT? mrtiming answers from the command line and as an MCP server, so agents can ask too.
+How long does it take to get from X to Y on the Singapore MRT? mrtiming answers from the command line, as an MCP server so agents can ask too, and as a TypeScript library.
 
 ```
-$ pnpm cli time clementi bugis --at 08:00 --date 2026-12-07
+$ npx mrtiming time clementi bugis --at 08:00 --date 2026-12-07
 Clementi -> Bugis, Mon, 7 Dec 08:00: 32 min (30-34)
   EW  Clementi (EW23) -> Bugis (EW12), 11 stops, 26 min, towards Pasir Ris
 Timetable estimate: leave 08:00, board 08:02, arrive about 08:30
@@ -27,41 +27,65 @@ Timetable estimate: leave 08:00, board 08:02, arrive about 08:30
 - Every MRT and LRT station, from LTA's official GTFS timetable
 - Typical street-to-street times with an honest range (median, p10 to p90), plus the next timetabled departure
 - Alternative routes: fewer changes, or nearly as fast
-- Walks inside stations estimated from LTA's platform and entrance positions; `pnpm cli walks dhoby` shows them
+- Walks inside stations estimated from LTA's platform and entrance positions; `mrtiming walks dhoby` shows them
 
-Coming next: arrive-by, coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and an HTTP API on Cloudflare Workers. [docs/design.md](docs/design.md) has the full design.
+Coming next: arrive-by, coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and an HTTP API on Cloudflare Workers. [docs/design.md](https://github.com/rcnsh/mrtiming/blob/main/docs/design.md) has the full design.
 
-## Self-hosting
+## Quick start
 
-mrtiming runs on your own free [LTA DataMall](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html) key. You'll need Node 24 or later and pnpm.
+mrtiming runs on your own free [LTA DataMall](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html) key and Node 22 or later.
 
 ```sh
-git clone https://github.com/rcnsh/mrtiming && cd mrtiming
-pnpm install
-echo 'LTA_ACCOUNT_KEY=your-key' > .dev.vars
-pnpm cli fetch
-pnpm cli time "jurong east" "punggol coast" --at 08:00
+npx mrtiming setup                    # paste your key; it's checked and saved
+npx mrtiming time "jurong east" "punggol coast" --at 08:00
+npx mrtiming                          # status: key, timetable, commands
 ```
 
-`pnpm cli fetch` saves the timetable to `data/`. Outside the pnpm scripts it's cached in `~/.cache/mrtiming` (set `MRTIMING_DATA` to change that) and refreshed daily.
+`setup` saves the key to `~/.config/mrtiming/config.json`; setting `LTA_ACCOUNT_KEY` works too and takes precedence. The timetable is downloaded on first use to `~/.cache/mrtiming` (set `MRTIMING_DATA` to move it) and refreshed daily.
 
 ## MCP server
 
-It has two tools: `journey_time` (`from`, `to`, and optional `at` as HH:MM and `date` as YYYY-MM-DD) and `find_station`. Add it to your client as a stdio server:
+Two read-only tools: `journey_time` (`from`, `to`, and optional `at` as HH:MM and `date` as YYYY-MM-DD) and `find_station`. Add it to your client as a stdio server:
 
 ```json
 {
   "mcpServers": {
     "mrtiming": {
-      "command": "node",
-      "args": ["/path/to/mrtiming/src/cli.ts"],
+      "command": "npx",
+      "args": ["-y", "mrtiming", "mcp"],
       "env": { "LTA_ACCOUNT_KEY": "your-key" }
     }
   }
 }
 ```
 
-The server downloads the timetable the first time it's used.
+Leave out `env` if you've run `mrtiming setup`.
+
+## Library
+
+```ts
+import { buildNetwork, parseFeedZip, resolveStation, ServiceDay, typicalJourney, format } from "mrtiming";
+
+const feed = parseFeedZip(zipBytes); // LTA's GTFS Schedule (Train) zip; downloadTrainSchedule(key) fetches it
+const net = buildNetwork(feed);
+const day = new ServiceDay(feed, net, "2026-12-07");
+const journey = typicalJourney(day, resolveStation(net, "tampines"), resolveStation(net, "orchard"), { at: 9 * 3600 });
+console.log(format(journey));
+```
+
+The API is 0.x and may change between minor versions.
+
+## Development
+
+```sh
+git clone https://github.com/rcnsh/mrtiming && cd mrtiming
+pnpm install
+echo 'LTA_ACCOUNT_KEY=your-key' > .dev.vars
+pnpm cli fetch && pnpm cli time clementi bugis
+pnpm test && pnpm typecheck && pnpm build
+```
+
+The pnpm scripts run the TypeScript sources directly and keep the timetable in `data/`. Releases are published from a `v*` tag by GitHub Actions.
 
 ## License
 

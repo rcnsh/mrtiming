@@ -1,13 +1,15 @@
 name: Release
 
 # Push a tag like v0.2.0 (matching package.json's version) to publish to npm.
+# npm trusts this workflow (trusted publishing), so no token is stored: the
+# job's OIDC identity authorises the upload and adds provenance.
 on:
   push:
     tags: ["v*"]
 
 permissions:
   contents: read
-  id-token: write # npm provenance, and trusted publishing once it's set up on npmjs.com
+  id-token: write # npm trusted publishing and provenance
 
 jobs:
   publish:
@@ -23,8 +25,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Tag matches package.json
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - name: npm supports trusted publishing (11.5.1 or later)
+        run: |
+          npm --version
+          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$(npm --version)"
       # prepublishOnly typechecks, tests and builds before anything is uploaded.
-      - run: npm publish --provenance --access public
-        env:
-          # Not needed once npm trusted publishing is configured for this repo.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm publish --access public

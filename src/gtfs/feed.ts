@@ -117,22 +117,9 @@ export function parseFeed(files: Record<string, string>): Feed {
     }),
   );
 
-  const rows = table("stop_times.txt").map((r) => ({
-    tripId: r.trip_id!,
-    seq: Number(r.stop_sequence),
-    st: {
-      stopId: r.stop_id!,
-      arrival: parseGtfsTime(r.arrival_time!),
-      departure: parseGtfsTime(r.departure_time!),
-    },
-  }));
-  rows.sort((a, b) => (a.tripId === b.tripId ? a.seq - b.seq : a.tripId < b.tripId ? -1 : 1));
-  const stopTimes = new Map<string, StopTime[]>();
-  for (const { tripId, st } of rows) {
-    let list = stopTimes.get(tripId);
-    if (!list) stopTimes.set(tripId, (list = []));
-    list.push(st);
-  }
+  const stopTimesText = files["stop_times.txt"];
+  if (stopTimesText === undefined) throw new Error("GTFS feed is missing stop_times.txt");
+  const stopTimes = parseStopTimes(stopTimesText, stops, trips);
 
   const bit = (v: string | undefined) => v === "1";
   const calendar = table("calendar.txt", false).map(
@@ -171,6 +158,80 @@ export function parseFeed(files: Record<string, string>): Feed {
     feedEndDate: info?.feed_end_date || undefined,
     feedVersion: info?.feed_version || undefined,
   };
+}
+
+/**
+ * stop_times.txt grouped by trip in stop_sequence order, trips in id order.
+ *
+ * It's about 22 MB and 400k rows, so it's read line by line instead of through
+ * `parseCsv`, which holds every row as an array and a record at once (over
+ * 100 MB at peak, too much for a Worker's 128 MB). Ids are swapped for the
+ * equal strings from stops.txt and trips.txt, because a substring of the big
+ * text can keep all 22 MB of it alive.
+ */
+function parseStopTimes(text: string, stops: Stop[], trips: Trip[]): Map<string, StopTime[]> {
+  const byTrip = new Map<string, { seq: number; st: StopTime }[]>();
+  const stopIds = new Map(stops.map((s) => [s.id, s.id]));
+  const tripIds = new Map(trips.map((t) => [t.id, t.id]));
+  const add = (tripId: string, seq: string, stopId: string, arrival: string, departure: string) => {
+    const trip = tripIds.get(tripId) ?? flat(tripId);
+    let list = byTrip.get(trip);
+    if (!list) byTrip.set(trip, (list = []));
+    list.push({
+      seq: Number(seq),
+      st: { stopId: stopIds.get(stopId) ?? flat(stopId), arrival: parseGtfsTime(arrival), departure: parseGtfsTime(departure) },
+    });
+  };
+
+  if (text.includes('"') || (text.includes("\r") && !text.includes("\n"))) {
+    // Quoted fields and old Mac line ends (CR only) need the full CSV parser;
+    // LTA's feed has neither today.
+    for (const r of parseCsv(text)) add(r.trip_id!, r.stop_sequence!, r.stop_id!, r.arrival_time!, r.departure_time!);
+  } else {
+    const start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+    let pos = text.indexOf("\n", start);
+    if (pos < 0) pos = text.length;
+    const header = text.slice(start, pos).replace(/\r$/, "").split(",").map((h) => h.trim());
+    const col = (name: string) => {
+      const i = header.indexOf(name);
+      if (i < 0) throw new Error(`stop_times.txt has no ${name} column`);
+      return i;
+    };
+    const trip = col("trip_id");
+    const seq = col("stop_sequence");
+    const stop = col("stop_id");
+    const arr = col("arrival_time");
+    const dep = col("departure_time");
+    const fields: string[] = [];
+    for (pos++; pos < text.length; ) {
+      let end = text.indexOf("\n", pos);
+      if (end < 0) end = text.length;
+      const lineEnd = text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+      if (lineEnd > pos) {
+        fields.length = 0;
+        for (let p = pos; ; ) {
+          let c = text.indexOf(",", p);
+          if (c < 0 || c > lineEnd) c = lineEnd;
+          fields.push(text.slice(p, c).trim());
+          if (c === lineEnd) break;
+          p = c + 1;
+        }
+        add(fields[trip] ?? "", fields[seq] ?? "", fields[stop] ?? "", fields[arr] ?? "", fields[dep] ?? "");
+      }
+      pos = end + 1;
+    }
+  }
+
+  const out = new Map<string, StopTime[]>();
+  for (const id of [...byTrip.keys()].sort()) {
+    out.set(id, byTrip.get(id)!.sort((a, b) => a.seq - b.seq).map((r) => r.st));
+  }
+  return out;
+}
+
+/** A copy of a string that doesn't share memory with the text it was cut from. */
+function flat(s: string): string {
+  return (" " + s).slice(1);
 }
 
 /** `H:MM:SS` or `HH:MM:SS`, possibly past 24:00, to seconds. */

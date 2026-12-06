@@ -31,7 +31,9 @@ export interface Route {
   id: string;
   shortName: string;
   longName: string;
+  /** Hex without `#`, empty when the feed has none. */
   color: string;
+  textColor: string;
 }
 
 export interface Trip {
@@ -102,6 +104,7 @@ export function parseFeed(files: Record<string, string>): Feed {
       shortName: r.route_short_name ?? "",
       longName: r.route_long_name ?? "",
       color: r.route_color ?? "",
+      textColor: r.route_text_color ?? "",
     }),
   );
 

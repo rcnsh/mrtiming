@@ -125,7 +125,12 @@ describe("typicalJourney", () => {
     expect(j.durationSec).toEqual({ p10: 267, median: 375, p90: 483 });
     expect(j.samples).toEqual({ served: 60, total: 60 });
     expect(j.route).toMatchObject([{ kind: "ride", line: "AA", stops: 1, from: { code: "AA1" }, to: { code: "AA2" } }]);
-    expect(j.timetableEstimate).toEqual({ leaveAt: clock("08:04"), boardAt: clock("08:05"), arriveAt: clock("08:08") });
+    expect(j.timetableEstimate).toEqual({
+      leaveAt: clock("08:04"),
+      boardAt: clock("08:05"),
+      arriveAt: clock("08:08"),
+      rides: [{ boardAt: clock("08:05"), alightAt: clock("08:07") }],
+    });
     expect(j.stale).toBe(false);
   });
 

@@ -9,9 +9,10 @@ export {
   ServiceDay,
   typicalJourney,
   type RouteLeg,
+  type TimetableEstimate,
   type StationRef,
   type TypicalJourney,
   type TypicalOptions,
 } from "./journey.ts";
 export { buildNetwork, resolveStation, StationLookupError, type Network, type Station } from "./network.ts";
-export { format, toJson } from "./format.ts";
+export { format, toJson, type ColorLevel, type FormatOptions } from "./format.ts";

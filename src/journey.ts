@@ -57,13 +57,27 @@ export interface TypicalJourney {
    * The next timetabled run of `route` from `at`: when to be at the entrance
    * and the scheduled arrival. A timetable estimate, never a live countdown.
    */
-  timetableEstimate: { leaveAt: number; boardAt: number; arriveAt: number } | undefined;
+  timetableEstimate: TimetableEstimate | undefined;
   /** Start times in the window with a train on `route`, out of all sampled. */
   samples: { served: number; total: number };
   /** True when the date is past the feed's last day of data. */
   stale: boolean;
   /** The date whose timetable answered; differs from `date` only when stale. */
   timetableDate: IsoDate;
+}
+
+export interface TimetableEstimate {
+  /** At the origin's street level. */
+  leaveAt: number;
+  /** On the first train. */
+  boardAt: number;
+  /** Back at street level at the destination. */
+  arriveAt: number;
+  /**
+   * Scheduled boarding and alighting for each ride in `route`, in order.
+   * Absent in the rare run whose trips split differently from `route`.
+   */
+  rides?: { boardAt: number; alightAt: number }[];
 }
 
 export interface Spread {
@@ -135,7 +149,7 @@ export function typicalJourney(day: ServiceDay, from: Station, to: Station, opts
     const median = quantile(totals, 0.5);
     const durationSec = spread(served);
     const representative = served.reduce((a, b) => (Math.abs(b.total - median) < Math.abs(a.total - median) ? b : a));
-    const route = describe(representative.legs, net);
+    const { route } = describe(representative.legs, net);
     const changes = route.filter((l) => l.kind === "transfer").length;
     return [{ spec, runs, served: served.length, durationSec, median, route, changes, wins: 0 }];
   });
@@ -173,6 +187,14 @@ export function typicalJourney(day: ServiceDay, from: Station, to: Station, opts
   const primary = option(best);
   const next = router.follow(best.spec, opts.at);
   const firstRide = next?.legs.find((l) => l.kind === "ride");
+  const nextRun = next && describe(next.legs, net);
+  const sameShape =
+    nextRun !== undefined &&
+    nextRun.route.length === best.route.length &&
+    nextRun.route.every((l, i) => {
+      const b = best.route[i]!;
+      return l.kind === b.kind && (l.kind !== "ride" || (b.kind === "ride" && l.line === b.line && l.to.code === b.to.code));
+    });
 
   return {
     from: ref(from),
@@ -182,7 +204,14 @@ export function typicalJourney(day: ServiceDay, from: Station, to: Station, opts
     ...primary,
     alternatives: kept.slice(1).map(option),
     timetableEstimate:
-      next && firstRide ? { leaveAt: firstRide.depart - next.accessSec, boardAt: firstRide.depart, arriveAt: next.arrive } : undefined,
+      next && firstRide
+        ? {
+            leaveAt: firstRide.depart - next.accessSec,
+            boardAt: firstRide.depart,
+            arriveAt: next.arrive,
+            ...(sameShape && { rides: nextRun.times.map((t) => ({ boardAt: t.depart, alightAt: t.arrive })) }),
+          }
+        : undefined,
     samples: { served: best.served, total: starts.length },
     stale: day.timetableDate !== day.date || (day.feed.feedEndDate !== undefined && toYmd(day.date) > day.feed.feedEndDate),
     timetableDate: day.timetableDate,
@@ -270,7 +299,8 @@ function routeKey(legs: Leg[]): string {
  */
 const SAME_TRAIN_SEC = 60;
 
-function describe(legs: Leg[], net: Network): RouteLeg[] {
+/** The route as the answer shows it, with each shown ride's scheduled times. */
+function describe(legs: Leg[], net: Network): { route: RouteLeg[]; times: { depart: number; arrive: number }[] } {
   const station = (platformId: string) => {
     const p = net.platforms.get(platformId)!;
     return { ...ref(net.stations.get(p.stationId)!), code: p.code };
@@ -294,13 +324,13 @@ function describe(legs: Leg[], net: Network): RouteLeg[] {
     walk = 0;
   }
 
-  const out: RouteLeg[] = [];
+  const route: RouteLeg[] = [];
   for (const [i, leg] of rides.entries()) {
     if (i > 0) {
       const { code: _code, ...at } = station(leg.fromPlatform);
-      out.push({ kind: "transfer", at, fromLine: rides[i - 1]!.line, toLine: leg.line, walkSec: walks[i - 1]! });
+      route.push({ kind: "transfer", at, fromLine: rides[i - 1]!.line, toLine: leg.line, walkSec: walks[i - 1]! });
     }
-    out.push({
+    route.push({
       kind: "ride",
       line: leg.line,
       towards: leg.headsign,
@@ -310,5 +340,5 @@ function describe(legs: Leg[], net: Network): RouteLeg[] {
       rideSec: leg.arrive - leg.depart,
     });
   }
-  return out;
+  return { route, times: rides.map((r) => ({ depart: r.depart, arrive: r.arrive })) };
 }

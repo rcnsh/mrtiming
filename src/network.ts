@@ -38,7 +38,9 @@ export interface Platform {
 export interface Line {
   shortName: string;
   longName: string;
+  /** Hex without `#`, empty when the feed has none. */
   color: string;
+  textColor: string;
 }
 
 export interface Network {
@@ -58,7 +60,10 @@ export function buildNetwork(feed: Feed, walkModel: WalkModel = defaultWalkModel
   const routeLine = new Map<string, string>();
   for (const r of feed.routes) {
     routeLine.set(r.id, r.shortName);
-    if (!lines.has(r.shortName)) lines.set(r.shortName, { shortName: r.shortName, longName: r.longName, color: r.color });
+    const line = lines.get(r.shortName);
+    if (!line) lines.set(r.shortName, { shortName: r.shortName, longName: r.longName, color: r.color, textColor: r.textColor });
+    // Take the colour from any of the line's routes that has one.
+    else if (!line.color && r.color) Object.assign(line, { color: r.color, textColor: r.textColor });
   }
 
   const platformLines = new Map<string, Set<string>>();

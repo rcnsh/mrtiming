@@ -1,6 +1,6 @@
 # mrtiming design
 
-Decisions settled before any code was written, each with its reason. Change a decision here when it changes; don't keep the old one.
+Every settled decision, with its reason. Change a decision here when it changes; don't keep the old one.
 
 ## What it is
 
@@ -10,7 +10,7 @@ An MRT and LRT journey-time API and MCP server for Singapore. Open source (MIT),
 
 The headline is the **typical journey time** for a time of day and day type, as a median and a p10 to p90 range:
 
-> Clementi to Bugis, weekday 08:00: 24 min (21 to 29)
+> Clementi to Bugis, weekday 08:00: 32 min (30 to 34)
 
 An optional field gives the next departure and arrival from the timetable ("leave 08:02, arrive about 08:27"), always labelled as a timetable estimate. It is never a live countdown: DataMall has no live train positions.
 
@@ -45,32 +45,53 @@ Journey time = walk to platform + platform wait + in-vehicle time + interchange 
 
 - **In-vehicle time** comes from GTFS `stop_times` and is reliable.
 - **Platform wait** comes from the headway at that time, not the exact scheduled departure: trains run to headway, so a scheduled time like 08:02:14 is false precision.
-- **Interchange walks** are ours to model. The feed has no `transfers.txt` or `pathways.txt`.
+- **Walks inside stations** (street to platform, and between platforms at a change) are estimated by a walk model from the feed's own positions; see [Walk times](#walk-times). The feed has no `transfers.txt` or `pathways.txt`.
 - **Crowding** adds boarding time when the crowd level is `h`.
-- **Station walks** use straight-line distance to an entrance times a detour factor. No OSM routing, so self-hosting stays simple.
 
-## Calibration and accuracy
+### How the typical time is computed
 
-- `calibration` is a versioned data file in the repo: interchange walk times and platform-wait corrections. It starts from the author's own measured trips and improves through PRs, so every instance benefits.
-- Trip logging is optional and local to each instance: record a predicted trip, then the actual one. A command exports a summary as a calibration PR.
-- **Accuracy targets** for the write-up: median absolute error of 2 min or less across logged trips, and at least 80% of trips landing inside the stated p10 to p90 range. The second target matters more: it tests whether the ranges are honest.
+- **Stations group platforms by name.** Interchange platforms join through `parent_station`, but two interchanges are separate same-name parents in the feed (Choa Chu Kang NS4 and BP1, Bukit Panjang DT1 and BP6). A station id is the name's slug (`choa-chu-kang`). A change between same-name parents is a linked-station walk.
+- **Routing is RAPTOR** over one service date's timetable, grouped into patterns (trips with the same stops in the same order, split where one would overtake another). Round k finds the earliest arrival with at most k trains, so one search gives the fastest journey for each number of changes. That's what makes "33 min with two changes, or 34 with one" possible; a plain earliest-arrival search (the connection scan it replaced) only finds the fastest and favours extra changes whenever walk times are cheap. A* and similar goal-directed searches don't help: the network is about 200 stations, and an answer takes 3 to 15 ms. Journeys are capped at five trains; a sixth only ever appears late at night when the network is closing.
+- The previous service day's trips from 22:00 on are included, shifted back a day, which covers its after-24:00 runs and sampling windows that start before midnight.
+- **The typical time samples start times** every 30 s across ±15 min of the requested time. Each sample's RAPTOR result (one journey per number of changes) adds candidate routes. Every candidate is then timed along its own path at every sampled start (`Router.follow`), so a route's median and p10 to p90 describe riding that route (a route is its lines between platforms, so it fixes direction: clockwise and anticlockwise round the Circle line are different routes), and the platform wait comes from the headway at that hour rather than from one scheduled departure.
+- **The answer is the route with the lowest median,** plus up to three alternatives. An alternative is listed if it needs fewer changes than every faster listed route, or is within 3 min of the fastest; nothing more than 20 min or 50% slower is listed. Choosing between "fastest" and "fewer changes" is left to the caller, which knows the rider.
+- **Any one wait is capped at 30 min,** at the origin or at a change, so a query after last train finds nothing instead of waiting for the morning's first train. If fewer than half the sampled start times have a train, the answer is "no regular service" rather than a median of the few that do.
+- Changing trains at the same platform is free. A ride that continues on the same line from the same platform within 60 s counts as the same train, not a change, because the feed sometimes splits one run into two trips. Other walks come from the walk model.
+
+## Walk times
+
+Walks are estimated, not measured, and there is no shipped file of per-station corrections. Timing every change in Singapore by hand isn't feasible (36 line pairs at interchanges, each way, plus every station's entrances), and a corrections file would go stale as LTA opens stations. A model over LTA's data covers every station the day it appears in the feed.
+
+- **Inputs from the feed:** each platform's position (an interchange's lines have their own coordinates) and each station's entrances (`location_type` 2).
+- **Platform level** is a rough table per line in `src/walks.ts`: elevated, NS/EW underground through town, deep (NE, CC, DT), very deep (TE). Exact depths vary by a few metres; the uncertainty term absorbs that.
+- **A change** costs a fixed overhead, plus straight-line distance x detour factor / walking speed, plus the climb from one platform to a shared concourse and on to the other (below ground for two underground lines, above for two elevated, street level otherwise). Two platforms at the same spot and level under one parent are a cross-platform change, 30 s.
+- **Street to platform** walks from the nearest entrance: an interchange's entrances all hang off one parent, so the median would mix in the other lines' entrances.
+- **Seven constants** (walking speed, detour, change overhead, cross-platform time, seconds per metre of climb, entry overhead, uncertainty) live in `defaultWalkModel`. They're tuned by timing a few walks of different kinds against `mrtiming walks <station>`, not by recording stations one at a time.
+- **Uncertainty widens the range.** Each estimated walk carries a standard deviation of 30% of its length plus 20 s; a journey's walks combine as independent, and each sampled run is spread by its own deviation before taking p10, median and p90. So the range covers both the wait for a train and the walk estimates.
+- **Known weak spots:** stations whose platforms sit close together but the path between them is long or deep (HarbourFront NE to CC) come out short. And the feed gives a line's two directions the same position, so switching to the opposite platform always counts as cross-platform, even at side-platform stations where it means going via the concourse; this only matters for the rare route that doubles back. The uncertainty term is the safeguard for both.
+- **No OSM or third-party data.** OSM's indoor station mapping in Singapore is patchy, and routing over it would complicate self-hosting; Google's transfer times can't be used under its terms.
+
+## Accuracy
+
+Targets for the write-up: median absolute error of 2 min or less on real trips, and at least 80% of trips landing inside the stated p10 to p90 range. The second matters more: it tests whether the ranges are honest. They're checked by riding a sample of trips, not by an in-app logging feature.
 
 ## Disruptions
 
-When an alert or trip update arrives, re-route around the affected stretch and add the bridging bus or shuttle as a leg with an estimated time. Attaching a warning alone is not enough. Each disruption is also an accuracy test case.
+When an alert or trip update arrives, re-route around the affected stretch and add the bridging bus or shuttle as a leg with an estimated time. Attaching a warning alone is not enough. Each disruption is also a test case.
 
 ## Shape
 
 - One core TypeScript library: graph build, routing, the time model.
 - v1 wrappers:
-  - local MCP over stdio: `npx mrtiming` with `LTA_ACCOUNT_KEY` set, nothing to host
+  - local MCP over stdio: `npx mrtiming` with `LTA_ACCOUNT_KEY` set, nothing to host. Two read-only tools: `journey_time` (text answer plus structured JSON in whole minutes and `HH:MM` times, with caveats as `notes` sentences because some clients, Claude Code among them, show the model only the JSON) and `find_station` (candidates for an ambiguous name). The timetable zip lives in `$MRTIMING_DATA`, default `~/.cache/mrtiming`, so it works from any directory, and is re-downloaded when over a day old; a failed refresh keeps serving the old zip.
+  - The server factory (`createMcpServer`) takes a narrow timetable source rather than files, so the Worker serves the same tools from R2.
   - Cloudflare Worker serving REST and remote MCP, with a cron that rebuilds the graph into R2
 - A Docker image only if someone asks.
 
 ## Feed staleness
 
-GTFS Schedule (Train) is version `0.1` and its data ends at the `feed_end_date` (`20261231` when first checked). If LTA hasn't republished by then, keep serving the last graph and flag every answer as stale.
+GTFS Schedule (Train) is version `0.1` and its data ends at the `feed_end_date` (`20261231` when first checked). If LTA hasn't republished by then, keep serving the last graph and flag every answer as stale: a date past the calendar's end uses the latest same-weekday date the feed covers that has no one-off dated service or exception, and the answer names that date. A date before the calendar starts is an error.
 
 ## Release
 
-Private repo `rcnsh/mrtiming` until the first end-to-end station-to-station route with a time works, then public.
+Public under MIT at [rcnsh/mrtiming](https://github.com/rcnsh/mrtiming), opened once station-to-station times worked end to end.

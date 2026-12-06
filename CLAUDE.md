@@ -4,7 +4,16 @@ Singapore MRT and LRT journey-time API and MCP server, self-hosted with your own
 
 ## State
 
-Design settled; no code yet. The first milestone is one end-to-end station-to-station route with a typical time, which is also when the repo goes public.
+Core library, CLI and stdio MCP server work end to end: station-to-station typical time (median, p10 to p90) with alternative routes, on the real feed. Walks inside stations come from the walk model in `src/walks.ts` (positions and rough depths from the feed, seven constants); there is deliberately no per-station corrections file. Not built yet: arrive-by, coordinates, disruptions and the Worker. Not publishable to npm yet: Node won't strip types inside `node_modules`, so `npx mrtiming` needs a JS build first.
+
+## Layout and commands
+
+- `src/gtfs/` reads the feed (`datamall.ts` downloads, `feed.ts` parses, `csv.ts`). `calendar.ts` resolves services, `walks.ts` the walk model, `network.ts` builds stations and their walks, `timetable.ts` the per-date RAPTOR patterns, `router.ts` RAPTOR (`pareto`, `earliestArrival`) and fixed-route timing (`follow`), `journey.ts` the typical time, `format.ts` the text and JSON answers, `mcp.ts` the MCP server (transport-agnostic), `node/store.ts` the Node feed cache, `cli.ts` the CLI and stdio entry.
+- `pnpm cli fetch` saves the feed to `data/gtfs-train.zip`; `pnpm cli time clementi bugis --at 08:00 --date 2026-12-07` answers; `pnpm mcp` runs the MCP server; `pnpm cli walks <station>` prints the estimated walks. The pnpm scripts set `MRTIMING_DATA=data`; outside them the default is `~/.cache/mrtiming`. `pnpm test`, `pnpm typecheck`.
+- In MCP mode stdout is the protocol: log to stderr only.
+- Node runs the `.ts` sources directly (type stripping), so use only erasable syntax: no parameter properties, enums or namespaces. Imports keep the `.ts` extension.
+- `assets/` holds the logo: `icon.svg` (the mark, also T3's project icon) and `logo-light.svg`/`logo-dark.svg` (mark plus wordmark, used by the README). The wordmark is Space Grotesk Bold converted to outlines, so it renders without the font.
+- `test/fixture.ts` is a hand-checkable mini feed in LTA's shape. `test/real-feed.test.ts` runs against `data/gtfs-train.zip` and skips when it's absent.
 
 ## LTA DataMall
 
@@ -18,5 +27,5 @@ Design settled; no code yet. The first milestone is one end-to-end station-to-st
 - `stops.txt` has three levels: `location_type` 1 is a station, 0 a platform (`NS1_A`, with `platform_code` and `parent_station`), 2 an entrance. An interchange's platforms hang off one parent code (`NS1_*` platforms have parent `EW24`), so join stations through `parent_station`, not `stop_code`.
 - Times are per trip to the second and pass 24:00 for after-midnight runs (`24:20:29`).
 - `calendar.txt` has per-line services (`SERVICE_WD_CCL`) and one-off dated services (`SERVICE_PH_20261206`), with `calendar_dates.txt` removals. Resolve active services per date; never assume WD/WE/PH alone.
-- There's no `transfers.txt` or `pathways.txt`: interchange walk times come from our `calibration` data.
+- There's no `transfers.txt` or `pathways.txt`: walk times come from the walk model (`src/walks.ts`). Each line's platforms at an interchange have their own coordinates, and entrances are `location_type` 2.
 - `feed_info.txt` gives `feed_end_date`. Past it, flag answers as stale.

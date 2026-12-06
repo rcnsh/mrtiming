@@ -1,0 +1,30 @@
+{
+  "name": "mrtiming",
+  "version": "0.0.0",
+  "description": "Singapore MRT and LRT journey times from LTA's GTFS timetable, as an API and MCP server",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "mrtiming": "./src/cli.ts"
+  },
+  "scripts": {
+    "cli": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts",
+    "mcp": "MRTIMING_DATA=data node --env-file-if-exists=.dev.vars src/cli.ts mcp",
+    "test": "vitest run",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fflate": "^0.8.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

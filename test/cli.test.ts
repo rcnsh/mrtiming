@@ -2,9 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { fixtureFiles } from "./fixture.ts";
+
+const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
 // Runs the real CLI with an isolated config and cache, never the user's.
 async function run(args: string[], opts: { key?: string; withTimetable?: boolean; brokenTimetable?: boolean } = {}) {
@@ -18,7 +21,7 @@ async function run(args: string[], opts: { key?: string; withTimetable?: boolean
   delete env.LTA_ACCOUNT_KEY;
   if (opts.key) env.LTA_ACCOUNT_KEY = opts.key;
   try {
-    return { code: 0, out: execFileSync(process.execPath, ["src/cli.ts", ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+    return { code: 0, out: execFileSync(process.execPath, [CLI, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
   } catch (e) {
     const err = e as { status: number; stdout: string; stderr: string };
     return { code: err.status, out: err.stdout + err.stderr };

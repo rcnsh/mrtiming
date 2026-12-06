@@ -1,24 +1,27 @@
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { parseFeedZip } from "../src/gtfs/feed.ts";
 import { parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
-import { buildNetwork, resolveStation } from "../src/network.ts";
+import { buildNetwork, resolveStation, type Network } from "../src/network.ts";
 
 // Runs against LTA's real feed once `pnpm cli fetch` has saved it. The repo
 // ships no LTA data, so CI without a key skips this.
 const zip = "data/gtfs-train.zip";
 
 describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
-  const feed = parseFeedZip(readFileSync(zip));
-  const net = buildNetwork(feed);
-  const monday = (() => {
+  // Vitest runs a skipped suite's body to collect its tests, so the feed loads
+  // in beforeAll, which doesn't run when the suite is skipped.
+  let net!: Network;
+  let day!: ServiceDay;
+  beforeAll(() => {
+    const feed = parseFeedZip(readFileSync(zip));
+    net = buildNetwork(feed);
     // A Monday inside the feed, so weekday service runs.
     const end = feed.feedEndDate!;
     const d = new Date(Date.UTC(+end.slice(0, 4), +end.slice(4, 6) - 1, +end.slice(6, 8)));
     d.setUTCDate(d.getUTCDate() - 14 - ((d.getUTCDay() + 6) % 7));
-    return d.toISOString().slice(0, 10);
-  })();
-  const day = new ServiceDay(feed, net, monday);
+    day = new ServiceDay(feed, net, d.toISOString().slice(0, 10));
+  });
 
   it("has every line and the known interchanges", () => {
     for (const line of ["NS", "EW", "NE", "CC", "CG", "DT", "TE", "BP", "SK", "PG"]) expect(net.lines.has(line)).toBe(true);

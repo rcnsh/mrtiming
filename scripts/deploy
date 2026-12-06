@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Deploys the mrtiming Worker (remote MCP at https://<domain>/mcp) to your
+# Cloudflare account with `cf deploy`. Creates the R2 bucket on first deploy.
+#
+# The hostname comes from MRTIMING_DOMAIN, or else the gitignored .domain.local
+# (one line, e.g. mrtiming.example.com, on a zone in your account). It is the
+# Worker's only address (workers.dev is off), and a deploy detaches any custom
+# domain it isn't given, so without one this refuses to run.
+# The DataMall key is uploaded from .dev.vars (LTA_ACCOUNT_KEY=...).
+#   scripts/deploy
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -z "${MRTIMING_DOMAIN:-}" ] && [ -f .domain.local ]; then
+	MRTIMING_DOMAIN=$(tr -d '[:space:]' < .domain.local)
+fi
+if [ -z "${MRTIMING_DOMAIN:-}" ]; then
+	echo "no custom domain: set MRTIMING_DOMAIN or write it to .domain.local" >&2
+	exit 1
+fi
+export MRTIMING_DOMAIN
+if ! grep -qE '^LTA_ACCOUNT_KEY=["'\'']?[^[:space:]"'\'']' .dev.vars 2>/dev/null; then
+	echo "no LTA_ACCOUNT_KEY in .dev.vars: put your DataMall key there" >&2
+	exit 1
+fi
+# cf lets the shell environment override the file, even with an empty value.
+unset LTA_ACCOUNT_KEY
+pnpm exec cf deploy --secrets-file .dev.vars
+code=
+for _ in 1 2 3 4 5 6; do
+	code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://$MRTIMING_DOMAIN/" || true)
+	[ "$code" = 200 ] && break
+	sleep 20
+done
+echo "https://$MRTIMING_DOMAIN/ answered $code"
+[ "$code" = 200 ]

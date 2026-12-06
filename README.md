@@ -38,7 +38,7 @@ Walk times are estimates · timetable, not live trains
 - Arrive-by: when to leave to be there in time nine times in ten (`--by 09:00`), with no guessed buffer
 - Walks inside stations estimated from LTA's platform and entrance positions; `mrtiming walks dhoby` shows them
 
-Coming next: coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and an HTTP API on Cloudflare Workers. [docs/design.md](https://github.com/rcnsh/mrtiming/blob/main/docs/design.md) has the full design.
+Coming next: coordinate-to-coordinate journeys, routing around disruptions with LTA's live service alerts, and a REST API on the Worker. [docs/design.md](https://github.com/rcnsh/mrtiming/blob/main/docs/design.md) has the full design.
 
 ## Quick start
 
@@ -70,6 +70,20 @@ Two read-only tools: `journey_time` (`from`, `to`, and optional `at` or `arrive_
 ```
 
 Leave out `env` if you've run `mrtiming setup`.
+
+### Remote MCP on Cloudflare
+
+Clients that can't start a local process, such as the Claude web and mobile apps (Settings → Connectors → add a custom connector), need a remote server. The repo deploys one to your Cloudflare account as a Worker: the same tools over Streamable HTTP at `https://<your-domain>/mcp`, with the timetable kept in R2 and refreshed by a daily cron.
+
+```sh
+git clone https://github.com/rcnsh/mrtiming && cd mrtiming && pnpm install
+echo 'LTA_ACCOUNT_KEY=your-key' > .dev.vars
+echo 'mrtiming.example.com' > .domain.local   # a hostname on a zone in your account
+pnpm exec cf auth login                        # once
+scripts/deploy
+```
+
+The first deploy creates the R2 bucket and the custom domain, and the first request downloads the timetable. The endpoint has no auth: the tools only read the public timetable and your key stays in the Worker. Put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) in front of it if you want it private.
 
 ## Library
 

@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { IsoDate } from "../calendar.ts";
 import { downloadTrainSchedule } from "../gtfs/datamall.ts";
 import { parseCsv } from "../gtfs/csv.ts";
@@ -28,6 +28,8 @@ export function defaultDataDir(): string {
 }
 
 const RETRY_MS = 3600_000;
+/** A temporary file this old belongs to a run that died, not one still writing. */
+const STALE_TMP_MS = 10 * 60_000;
 
 /**
  * Loads LTA's train timetable from a local zip, downloading it when missing
@@ -207,8 +209,19 @@ function zipTag(size: number, mtimeMs: number): string {
   return `${size}:${Math.floor(mtimeMs)}`;
 }
 
-/** Write through a temporary name, so a reader never sees half a file. */
+/**
+ * Write through a temporary name, so a reader never sees half a file. The
+ * name has the process id in it because two runs can save at once; a run
+ * killed mid-write leaves its file behind, so old ones are cleared first.
+ */
 async function replaceFile(path: string, bytes: Uint8Array): Promise<void> {
+  const dir = dirname(path);
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (!name.startsWith(`${basename(path)}.`) || !name.endsWith(".tmp")) continue;
+    const left = join(dir, name);
+    const age = Date.now() - (await stat(left).then((s) => s.mtimeMs, () => Date.now()));
+    if (age > STALE_TMP_MS) await rm(left, { force: true });
+  }
   const tmp = `${path}.${process.pid}.tmp`;
   try {
     await writeFile(tmp, bytes);

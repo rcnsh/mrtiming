@@ -161,7 +161,10 @@ export class R2Timetable implements TimetableSource {
     const object = await this.bucket.get(TIMETABLE_KEY);
     if (!object) return this.store(await this.download());
     const feed = await parseFeedZip(new Uint8Array(await object.arrayBuffer()));
-    await this.storePacked(feed, object.etag);
+    // Parsing takes long enough for the cron to have stored a newer zip and
+    // its parsed feed; this one must not replace that.
+    const now = await this.bucket.head(TIMETABLE_KEY).catch(() => null);
+    if (now?.etag === object.etag) await this.storePacked(feed, object.etag);
     return { feed, net: buildNetwork(feed), etag: object.etag };
   }
 }

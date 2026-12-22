@@ -12,7 +12,9 @@ import type { Feed, Trip } from "./feed.ts";
  *
  * It's a cache, not an archive: the zip stays the source, and a file from
  * another version of this format is ignored and rebuilt. Bump `VERSION` when
- * the layout or the `Feed` it carries changes.
+ * the layout changes, when the `Feed` it carries changes, or when the parser
+ * starts making something different of the same zip: nothing else tells a
+ * saved feed from before a parsing fix apart from one after it.
  */
 const MAGIC = 0x4654524d; // "MRTF"
 const VERSION = 1;
@@ -119,7 +121,7 @@ function unpack(bytes: Uint8Array): { feed: Feed; source: string } | undefined {
     at += length * width;
     return (bytes.byteOffset + start) % width === 0
       ? make(bytes.buffer, bytes.byteOffset + start, length)
-      : make(bytes.slice(start, at).buffer, 0, length);
+      : make(new Uint8Array(bytes.subarray(start, at)).buffer, 0, length); // a copy; a Node Buffer's slice() isn't one
   };
   const stopTimes = {
     tripStart: column((b, o, n) => new Uint32Array(b, o, n), 4, trips + 1),
@@ -127,7 +129,13 @@ function unpack(bytes: Uint8Array): { feed: Feed; source: string } | undefined {
     departure: column((b, o, n) => new Int32Array(b, o, n), 4, rows),
     stop: column((b, o, n) => new Uint16Array(b, o, n), 2, rows),
   };
-  if (stopTimes.tripStart[0] !== 0 || stopTimes.tripStart[trips] !== rows) return undefined;
+  // A file of the right length can still be damaged; one that would index
+  // outside the feed's own tables is refused, and the zip parsed again.
+  const { tripStart, stop } = stopTimes;
+  if (tripStart[0] !== 0 || tripStart[trips] !== rows) return undefined;
+  for (let t = 0; t < trips; t++) if (tripStart[t]! > tripStart[t + 1]!) return undefined;
+  const stops = header.stops.length;
+  for (let r = 0; r < rows; r++) if (stop[r]! >= stops) return undefined;
   const { tripRoutes, tripServices, tripHeadsigns } = header;
   return {
     source: header.source,

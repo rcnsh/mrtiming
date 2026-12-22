@@ -106,6 +106,23 @@ describe("R2Timetable", () => {
     }
   });
 
+  it("doesn't store a parsed feed for a zip that was replaced while it parsed", async () => {
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    // The zip is replaced after this isolate has read it and before it stores its parse.
+    const get = bucket.get.bind(bucket);
+    bucket.get = async (key) => {
+      const object = await get(key);
+      if (key === TIMETABLE_KEY) {
+        const newer = await bucket.put(TIMETABLE_KEY, fixtureZip());
+        await bucket.put(PACKED_KEY, strToU8(`parsed feed of ${newer.etag}`));
+      }
+      return object;
+    };
+    expect((await new R2Timetable(bucket, undefined).network()).net.stations.size).toBe(5);
+    expect(new TextDecoder().decode(bucket.objects.get(PACKED_KEY)!.bytes)).toMatch(/^parsed feed of v\d+$/);
+  });
+
   it("still answers when the parsed feed can't be stored", async () => {
     const bucket = new FakeBucket();
     await bucket.put(TIMETABLE_KEY, fixtureZip());

@@ -68,6 +68,16 @@ describe("FeedStore", () => {
     expect((await readdir(dir)).sort()).toEqual(["gtfs-train.zip", "timetable.bin"]);
   });
 
+  it("clears temporary files a killed run left, and leaves a fresh one alone", async () => {
+    const dir = await dirWithZip();
+    const old = new Date(Date.now() - 3600_000);
+    await writeFile(join(dir, "timetable.bin.111.tmp"), "half a file");
+    await utimes(join(dir, "timetable.bin.111.tmp"), old, old);
+    await writeFile(join(dir, "timetable.bin.222.tmp"), "another run, still writing");
+    await new FeedStore({ dataDir: dir, log: () => {} }).network();
+    expect((await readdir(dir)).sort()).toEqual(["gtfs-train.zip", "timetable.bin", "timetable.bin.222.tmp"]);
+  });
+
   it("summarises the cached zip without parsing it all", async () => {
     const store = new FeedStore({ dataDir: await dirWithZip(), log: () => {} });
     expect(await store.info()).toMatchObject({ feedEndDate: "20261231" });

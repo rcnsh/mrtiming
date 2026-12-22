@@ -86,6 +86,10 @@ describe("packFeed", () => {
       const moved = new Uint8Array(packed.length + shift);
       moved.set(packed, shift);
       expect(unpackFeed(moved.subarray(shift))?.feed).toEqual(feed);
+      // A Node Buffer's slice() is a view, not a copy.
+      const buffer = Buffer.alloc(packed.length + shift);
+      buffer.set(packed, shift);
+      expect(unpackFeed(buffer.subarray(shift))?.feed).toEqual(feed);
     }
   });
 
@@ -111,6 +115,19 @@ describe("packFeed", () => {
     const notJson = packFeed(feed).slice();
     notJson[12] = 0x21;
     expect(unpackFeed(notJson)).toBeUndefined();
+  });
+
+  it("refuses a file of the right length whose columns point outside the feed", () => {
+    const packed = packFeed(feed);
+    const rows = feed.stopTimes.stop.length;
+    const badStop = packed.slice();
+    new DataView(badStop.buffer).setUint16(badStop.length - 2, 60_000, true);
+    expect(unpackFeed(badStop)).toBeUndefined();
+    const badStart = packed.slice();
+    // tripStart sits before the two time columns and the stop column.
+    const tripStart = badStart.length - rows * 10 - (feed.trips.length + 1) * 4;
+    new DataView(badStart.buffer).setUint32(tripStart + 4, rows + 5, true);
+    expect(unpackFeed(badStart)).toBeUndefined();
   });
 
   it("refuses other formats, other versions and cut-short files", () => {

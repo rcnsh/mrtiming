@@ -1,6 +1,7 @@
 import type { IsoDate } from "../src/calendar.ts";
 import { downloadTrainSchedule } from "../src/gtfs/datamall.ts";
 import { parseFeedZip, type Feed } from "../src/gtfs/feed.ts";
+import { packFeed, unpackFeed } from "../src/gtfs/packed.ts";
 import { ServiceDay } from "../src/journey.ts";
 import type { TimetableSource } from "../src/mcp.ts";
 import { buildNetwork, type Network } from "../src/network.ts";
@@ -8,6 +9,13 @@ import type { R2Bucket } from "./env.ts";
 
 /** The R2 key of LTA's timetable zip, as downloaded and checked. */
 export const TIMETABLE_KEY = "gtfs-train.zip";
+
+/**
+ * The R2 key of the parsed feed (`packFeed`), written whenever the zip is.
+ * It's derived from the zip and names the zip's etag; one that names another
+ * etag, or is from another version of the format, is rebuilt from the zip.
+ */
+export const PACKED_KEY = "timetable.bin";
 
 /** How often a warm isolate asks R2 whether the cron stored a newer zip. */
 const RECHECK_MS = 10 * 60_000;
@@ -19,10 +27,16 @@ interface Loaded {
 }
 
 /**
- * The Worker's timetable: the zip the cron keeps in R2, parsed once per
- * isolate (about 0.4 s and 60 MB at peak, 30 MB kept) and rechecked against
- * R2's etag every few minutes so a refresh reaches every isolate. When R2 is
- * empty, as on the first request after a deploy, it downloads the zip itself.
+ * The Worker's timetable. The cron keeps LTA's zip in R2 with its parsed
+ * feed beside it, and an isolate loads the parsed feed: a few milliseconds of
+ * CPU, where parsing the zip took 1.5 s, and isolates start often enough on a
+ * quiet Worker that most calls paid it. The zip's etag is rechecked every few
+ * minutes so a refresh reaches every isolate.
+ *
+ * An isolate parses the zip itself only when the parsed feed is missing or
+ * doesn't match the zip (the first request after a deploy that changes the
+ * format), and then stores it for the rest. When R2 has no zip either, as on
+ * the first request of a new deployment, it downloads one.
  */
 export class R2Timetable implements TimetableSource {
   private readonly bucket: R2Bucket;
@@ -101,13 +115,26 @@ export class R2Timetable implements TimetableSource {
     return downloadTrainSchedule(this.accountKey);
   }
 
-  /** Parse a downloaded zip, which also checks it, then store it in R2. */
+  /** Parse a downloaded zip, which also checks it, then store it and its parsed feed in R2. */
   private async store(zip: Uint8Array): Promise<Loaded> {
-    const feed = parseFeedZip(zip);
+    const feed = await parseFeedZip(zip);
     const stored = await this.bucket.put(TIMETABLE_KEY, zip, {
       customMetadata: { feedVersion: feed.feedVersion ?? "", feedEndDate: feed.feedEndDate ?? "" },
     });
+    await this.storePacked(feed, stored.etag);
     return { feed, net: buildNetwork(feed), etag: stored.etag };
+  }
+
+  /**
+   * Best effort: the zip is already stored, and without the parsed feed the
+   * next isolate parses the zip and tries this again.
+   */
+  private async storePacked(feed: Feed, zipEtag: string): Promise<void> {
+    try {
+      await this.bucket.put(PACKED_KEY, packFeed(feed, zipEtag));
+    } catch (e) {
+      console.error(`Couldn't store the parsed timetable: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   private forget(): void {
@@ -117,12 +144,27 @@ export class R2Timetable implements TimetableSource {
 
   private async load(): Promise<Loaded> {
     this.checkedAt = Date.now();
-    const object = await this.bucket.get(TIMETABLE_KEY);
-    if (!object) {
+    const started = Date.now();
+    // The zip's etag says whether the parsed feed is still the zip's.
+    const [zip, packed] = await Promise.all([this.bucket.head(TIMETABLE_KEY), this.bucket.get(PACKED_KEY)]);
+    if (!zip) {
       console.log("No timetable in R2; downloading it.");
       return this.store(await this.download());
     }
-    const feed = parseFeedZip(new Uint8Array(await object.arrayBuffer()));
+    const bytes = packed && new Uint8Array(await packed.arrayBuffer());
+    const unpacked = bytes ? unpackFeed(bytes) : undefined;
+    if (unpacked?.source === zip.etag) {
+      console.log(`Loaded the parsed timetable from R2: ${bytes!.length} bytes in ${Date.now() - started} ms.`);
+      return { feed: unpacked.feed, net: buildNetwork(unpacked.feed), etag: zip.etag };
+    }
+    console.log("No parsed timetable for the zip in R2; parsing the zip.");
+    const object = await this.bucket.get(TIMETABLE_KEY);
+    if (!object) return this.store(await this.download());
+    const feed = await parseFeedZip(new Uint8Array(await object.arrayBuffer()));
+    // Parsing takes long enough for the cron to have stored a newer zip and
+    // its parsed feed; this one must not replace that.
+    const now = await this.bucket.head(TIMETABLE_KEY).catch(() => null);
+    if (now?.etag === object.etag) await this.storePacked(feed, object.etag);
     return { feed, net: buildNetwork(feed), etag: object.etag };
   }
 }

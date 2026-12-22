@@ -66,17 +66,18 @@ export function buildNetwork(feed: Feed, walkModel: WalkModel = defaultWalkModel
     else if (!line.color && r.color) Object.assign(line, { color: r.color, textColor: r.textColor });
   }
 
+  // The lines calling at each stop, by the stop's index in the feed.
+  const stopLines: (Set<string> | undefined)[] = [];
+  const { tripStart, stop } = feed.stopTimes;
+  feed.trips.forEach((trip, t) => {
+    const line = routeLine.get(trip.routeId) ?? trip.routeId;
+    if (!line) return;
+    for (let r = tripStart[t]!; r < tripStart[t + 1]!; r++) (stopLines[stop[r]!] ??= new Set()).add(line);
+  });
   const platformLines = new Map<string, Set<string>>();
-  const tripLine = new Map(feed.trips.map((t) => [t.id, routeLine.get(t.routeId) ?? t.routeId]));
-  for (const [tripId, sts] of feed.stopTimes) {
-    const line = tripLine.get(tripId);
-    if (!line) continue;
-    for (const st of sts) {
-      let set = platformLines.get(st.stopId);
-      if (!set) platformLines.set(st.stopId, (set = new Set()));
-      set.add(line);
-    }
-  }
+  feed.stops.forEach((s, i) => {
+    if (stopLines[i]) platformLines.set(s.id, stopLines[i]);
+  });
 
   const byId = new Map(feed.stops.map((s) => [s.id, s]));
   const entrances = new Map<string, Point[]>();

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { activeServices } from "../src/calendar.ts";
 import { parseCsv } from "../src/gtfs/csv.ts";
-import { parseGtfsTime } from "../src/gtfs/feed.ts";
+import { parseFeed, parseGtfsTime } from "../src/gtfs/feed.ts";
 import { arriveByJourney, NoServiceError, parseClock, quantile, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation, StationLookupError } from "../src/network.ts";
-import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureWalks } from "./fixture.ts";
+import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureFiles, fixtureWalks } from "./fixture.ts";
+import { plainPareto } from "./plain-raptor.ts";
 const feed = fixtureFeed();
 const net = buildNetwork(feed, fixtureWalks);
 /** The same network with a minute's walk in and out of every station. */
@@ -41,6 +42,13 @@ describe("activeServices", () => {
 });
 
 describe("buildNetwork", () => {
+  it("leaves out trips on a route with no short name", () => {
+    const files = fixtureFiles();
+    const unnamed = buildNetwork(parseFeed({ ...files, "routes.txt": files["routes.txt"]!.replace("LR,X,LR,Light Rail", "LR,X,,Light Rail") }), fixtureWalks);
+    expect(unnamed.stations.has("vale")).toBe(false);
+    expect([...unnamed.platforms.values()].flatMap((p) => p.lines)).not.toContain("");
+  });
+
   it("groups an interchange's platforms through parent_station", () => {
     expect(station("yew")).toMatchObject({ id: "yew", codes: ["AA2", "BB1"], platformIds: ["AA2_A", "BB1_A"] });
   });
@@ -274,6 +282,73 @@ describe("RAPTOR and alternatives", () => {
       [1, clock("07:12")],
       [2, clock("07:07")],
     ]);
+  });
+
+  it("gives every start in a window the journeys a plain search from that start alone finds", () => {
+    // The origin has a minute's walk to the platforms, so trains can leave
+    // between one sampled start and the next: some starts share a search and
+    // some don't.
+    const router = new ServiceDay(feed, netIn, DATE_WEEKDAY).router;
+    for (const [a, b] of [["xen", "wex"], ["xen", "vale"], ["yew", "wex"], ["xen", "zed"]]) {
+      const starts = Array.from({ length: 150 }, (_, i) => clock("06:20") + i * 30 + (i % 7));
+      const each = router.paretoEach(station(a!).platformIds, station(b!).platformIds, starts);
+      expect(each).toEqual(starts.map((start) => plainPareto(router.tt, netIn, station(a!).platformIds, station(b!).platformIds, start)));
+      // Reuse is real: most neighbouring starts share their journeys.
+      expect(each.filter((found, i) => i > 0 && found.length > 0 && found[0]!.legs === each[i - 1]![0]?.legs).length).toBeGreaterThan(75);
+    }
+  });
+
+  it("takes starts in any order", () => {
+    const router = new ServiceDay(feed, netIn, DATE_WEEKDAY).router;
+    const starts = [clock("07:40"), clock("07:00"), clock("07:20"), clock("07:00"), clock("09:30")];
+    const each = router.paretoEach(station("xen").platformIds, station("wex").platformIds, starts);
+    expect(each).toEqual(starts.map((start) => plainPareto(router.tt, netIn, station("xen").platformIds, station("wex").platformIds, start)));
+    expect(each[4]).toEqual([]);
+  });
+
+  it("matches the plain search under a tight wait cap and a ride limit", () => {
+    const router = new ServiceDay(feed, netIn, DATE_WEEKDAY).router;
+    const starts = Array.from({ length: 80 }, (_, i) => clock("06:50") + i * 45);
+    for (const opts of [{ maxWaitSec: 150 }, { maxWaitSec: 0 }, { maxRides: 1 }, { maxRides: 2, maxWaitSec: 6 * 3600 }]) {
+      for (const [a, b] of [["xen", "wex"], ["xen", "vale"]]) {
+        const each = router.paretoEach(station(a!).platformIds, station(b!).platformIds, starts, opts);
+        expect(each).toEqual(starts.map((start) => plainPareto(router.tt, netIn, station(a!).platformIds, station(b!).platformIds, start, opts)));
+      }
+    }
+  });
+
+  it("changes to an earlier train of the line it's riding, where a faster line got there first", () => {
+    // From Ash, the slow Y line reaches Pine at 07:30 and the fast X line
+    // reaches Birch at 07:03. Line L runs Pine, Birch, Cedar: boarding at
+    // Pine catches the 07:35, but at Birch the 07:05 ahead of it is still
+    // there, and that's the one that reaches Cedar first.
+    const stop = (code: string, name: string) => [`${code},${code},${name},1.3,103.8,1,,`, `${code}_A,${code},${name},1.3,103.8,0,A,${code}`];
+    const call = (trip: string, at: string, stopId: string, seq: number) => `${trip},${at},${at},${stopId},${seq}`;
+    const small = parseFeed({
+      "stops.txt": ["stop_id,stop_code,stop_name,stop_lat,stop_lon,location_type,platform_code,parent_station", ...stop("A1", "Ash"), ...stop("P1", "Pine"), ...stop("B1", "Birch"), ...stop("C1", "Cedar")].join("\n"),
+      "routes.txt": "route_id,route_short_name,route_long_name\nX,X,Fast\nY,Y,Slow\nL,L,Local\n",
+      "trips.txt": "route_id,service_id,trip_id,trip_headsign\nX,D,X1,Birch\nY,D,Y1,Pine\nL,D,L1,Cedar\nL,D,L2,Cedar\n",
+      "stop_times.txt": [
+        "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+        call("X1", "7:01:00", "A1_A", 1),
+        call("X1", "7:03:00", "B1_A", 2),
+        call("Y1", "7:02:00", "A1_A", 1),
+        call("Y1", "7:30:00", "P1_A", 2),
+        ...[["L1", 0], ["L2", 35]].flatMap(([trip, min]) => [
+          call(trip as string, `7:${String(min as number).padStart(2, "0")}:00`, "P1_A", 1),
+          call(trip as string, `7:${String((min as number) + 5).padStart(2, "0")}:00`, "B1_A", 2),
+          call(trip as string, `7:${String((min as number) + 15).padStart(2, "0")}:00`, "C1_A", 3),
+        ]),
+      ].join("\n"),
+      "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nD,1,1,1,1,1,1,1,20260101,20261231\n",
+    });
+    const smallNet = buildNetwork(small, fixtureWalks);
+    const { router } = new ServiceDay(small, smallNet, DATE_WEEKDAY);
+    const [ash, cedar] = [resolveStation(smallNet, "ash").platformIds, resolveStation(smallNet, "cedar").platformIds];
+    const best = router.earliestArrival(ash, cedar, clock("07:00"))!;
+    expect(best.arrive).toBe(clock("07:15"));
+    expect(best.legs.map((l) => l.kind === "ride" && l.tripId)).toEqual(["X1", "L1"]);
+    expect(router.pareto(ash, cedar, clock("07:00"))).toEqual(plainPareto(router.tt, smallNet, ash, cedar, clock("07:00")));
   });
 
   it("times a fixed route with follow", () => {

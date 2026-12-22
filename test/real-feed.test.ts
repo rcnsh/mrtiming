@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { parseFeedZip } from "../src/gtfs/feed.ts";
 import { parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation, type Network } from "../src/network.ts";
+import { plainPareto } from "./plain-raptor.ts";
 
 // Runs against LTA's real feed once `pnpm cli fetch` has saved it. The repo
 // ships no LTA data, so CI without a key skips this.
@@ -13,14 +14,32 @@ describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
   // in beforeAll, which doesn't run when the suite is skipped.
   let net!: Network;
   let day!: ServiceDay;
-  beforeAll(() => {
-    const feed = parseFeedZip(readFileSync(zip));
+  beforeAll(async () => {
+    const feed = await parseFeedZip(readFileSync(zip));
     net = buildNetwork(feed);
     // A Monday inside the feed, so weekday service runs.
     const end = feed.feedEndDate!;
     const d = new Date(Date.UTC(+end.slice(0, 4), +end.slice(4, 6) - 1, +end.slice(6, 8)));
     d.setUTCDate(d.getUTCDate() - 14 - ((d.getUTCDay() + 6) % 7));
     day = new ServiceDay(feed, net, d.toISOString().slice(0, 10));
+  });
+
+  it("finds what a plain search from each start finds, sharing searches across a window", () => {
+    // Station pairs and times picked by a fixed stride, including the first
+    // and last trains, where waits hit the 30 min cap. The plain search is
+    // the reference: it boards by looking up a trip at every stop and shares
+    // nothing between starts.
+    const stations = [...net.stations.values()];
+    for (let i = 0; i < 60; i++) {
+      const from = stations[(i * 37) % stations.length]!;
+      const to = stations[(i * 91 + 13) % stations.length]!;
+      if (from === to) continue;
+      const at = [5 * 3600 + 600, 8 * 3600, 13 * 3600 + 1234, 23 * 3600 + 2400][i % 4]! + i * 61;
+      const starts = Array.from({ length: 60 }, (_, k) => at - 900 + k * 30);
+      const opts = i % 5 === 4 ? { maxWaitSec: 6 * 3600 } : {};
+      const each = day.router.paretoEach(from.platformIds, to.platformIds, starts, opts);
+      for (const [k, start] of starts.entries()) expect(each[k]).toEqual(plainPareto(day.router.tt, net, from.platformIds, to.platformIds, start, opts));
+    }
   });
 
   it("has every line and the known interchanges", () => {

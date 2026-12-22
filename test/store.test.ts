@@ -1,8 +1,9 @@
-import { mkdtemp, writeFile, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { unpackFeed } from "../src/gtfs/packed.ts";
 import { FeedStore } from "../src/node/store.ts";
 import { DATE_WEEKDAY, fixtureFiles } from "./fixture.ts";
 
@@ -20,6 +21,51 @@ describe("FeedStore", () => {
     expect(await store.network()).toBe(a);
     expect(a.net.stations.has("yew")).toBe(true);
     expect(await store.day(DATE_WEEKDAY)).toBe(await store.day(DATE_WEEKDAY));
+  });
+
+  it("saves the parsed feed and loads that on later runs, not the zip", async () => {
+    const dir = await dirWithZip();
+    const zipPath = join(dir, "gtfs-train.zip");
+    // A whole-second time, which utimes can set again exactly.
+    const when = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+    await utimes(zipPath, when, when);
+    const first = await new FeedStore({ dataDir: dir, log: () => {} }).network();
+    const packedPath = join(dir, "timetable.bin");
+    expect(unpackFeed(await readFile(packedPath))?.feed).toEqual(first.feed);
+
+    // Same size and time, so it still looks like the zip that was parsed; a run that read it would fail.
+    await writeFile(zipPath, new Uint8Array((await stat(zipPath)).size));
+    await utimes(zipPath, when, when);
+    const again = await new FeedStore({ dataDir: dir, log: () => {} }).network();
+    expect(again.feed).toEqual(first.feed);
+    expect([...again.net.stations.keys()]).toEqual([...first.net.stations.keys()]);
+  });
+
+  it("parses the zip again when it has changed or the saved feed is damaged", async () => {
+    const dir = await dirWithZip();
+    const zipPath = join(dir, "gtfs-train.zip");
+    const packedPath = join(dir, "timetable.bin");
+    await new FeedStore({ dataDir: dir, log: () => {} }).network();
+
+    await writeFile(packedPath, "not a saved feed");
+    expect((await new FeedStore({ dataDir: dir, log: () => {} }).network()).net.stations.size).toBe(5);
+    expect(unpackFeed(await readFile(packedPath))).toBeDefined();
+
+    // A different zip: the saved feed is for the old one and must not answer for it.
+    const { "feed_info.txt": _, ...files } = fixtureFiles();
+    await writeFile(zipPath, zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))));
+    const replaced = await new FeedStore({ dataDir: dir, log: () => {} }).network();
+    expect(replaced.feed.feedEndDate).toBeUndefined();
+    expect(unpackFeed(await readFile(packedPath))?.feed.feedEndDate).toBeUndefined();
+  });
+
+  it("answers from a cache directory it can't write to", async () => {
+    const dir = await dirWithZip();
+    const store = new FeedStore({ dataDir: dir, log: () => {} });
+    // A directory where the saved feed should go makes saving it fail.
+    await mkdir(store.packedPath);
+    expect((await store.network()).net.stations.size).toBe(5);
+    expect((await readdir(dir)).sort()).toEqual(["gtfs-train.zip", "timetable.bin"]);
   });
 
   it("summarises the cached zip without parsing it all", async () => {

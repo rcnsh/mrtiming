@@ -162,12 +162,17 @@ function typical(
   const starts: number[] = [];
   for (let start = opts.at - window; start < opts.at + window; start += step) starts.push(start);
 
+  // Most starts share the search of the start after them, and so its
+  // journeys, which were looked at already.
   const candidates = new Map<string, RouteSpec>();
-  for (const start of starts) {
-    for (const it of router.pareto(from.platformIds, to.platformIds, start)) {
+  let seen: Itinerary["legs"][] = [];
+  for (const found of router.paretoEach(from.platformIds, to.platformIds, starts)) {
+    for (const [i, it] of found.entries()) {
+      if (it.legs === seen[i]) continue;
       const key = routeKey(it.legs);
       if (!candidates.has(key)) candidates.set(key, routeSpec(it.legs));
     }
+    seen = found.map((it) => it.legs);
   }
 
   const timed = [...candidates.values()].flatMap((spec) => {

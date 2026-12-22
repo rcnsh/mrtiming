@@ -50,29 +50,35 @@ export function buildTimetable(feed: Feed, net: Network, date: IsoDate): Timetab
   const platformIds = [...net.platforms.keys()];
   const platformIndex = new Map(platformIds.map((id, i) => [id, i]));
 
+  // Each feed stop's platform index, or -1 for one no train calls at.
+  const platformOf = Int32Array.from(feed.stops, (s) => platformIndex.get(s.id) ?? -1);
+  const { tripStart, stop, arrival, departure } = feed.stopTimes;
+
   const groups = new Map<string, RawTrip[]>();
-  const add = (tripId: string, line: string, headsign: string, offset: number) => {
-    const sts = feed.stopTimes.get(tripId)?.filter((st) => platformIndex.has(st.stopId));
-    if (!sts || sts.length < 2) return;
-    if (sts[sts.length - 2]!.departure + offset < -LOOKBACK) return;
-    const raw: RawTrip = {
-      id: tripId,
-      headsign,
-      line,
-      stops: sts.map((st) => platformIndex.get(st.stopId)!),
-      dep: sts.map((st) => st.departure + offset),
-      arr: sts.map((st) => st.arrival + offset),
-    };
-    const key = `${line}|${raw.stops.join(",")}`;
+  const add = (t: number, line: string, headsign: string, offset: number) => {
+    const stops: number[] = [];
+    const dep: number[] = [];
+    const arr: number[] = [];
+    for (let r = tripStart[t]!; r < tripStart[t + 1]!; r++) {
+      const p = platformOf[stop[r]!]!;
+      if (p < 0) continue;
+      stops.push(p);
+      dep.push(departure[r]! + offset);
+      arr.push(arrival[r]! + offset);
+    }
+    if (stops.length < 2) return;
+    if (dep[dep.length - 2]! < -LOOKBACK) return;
+    const raw: RawTrip = { id: feed.trips[t]!.id, headsign, line, stops, dep, arr };
+    const key = `${line}|${stops.join(",")}`;
     let list = groups.get(key);
     if (!list) groups.set(key, (list = []));
     list.push(raw);
   };
-  for (const trip of feed.trips) {
+  feed.trips.forEach((trip, t) => {
     const line = net.routeLine.get(trip.routeId) ?? trip.routeId;
-    if (today.has(trip.serviceId)) add(trip.id, line, trip.headsign, 0);
-    if (yesterday.has(trip.serviceId)) add(trip.id, line, trip.headsign, -DAY);
-  }
+    if (today.has(trip.serviceId)) add(t, line, trip.headsign, 0);
+    if (yesterday.has(trip.serviceId)) add(t, line, trip.headsign, -DAY);
+  });
 
   const patterns: Pattern[] = [];
   for (const trips of groups.values()) {

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { WriteStream } from "node:tty";
@@ -8,7 +7,6 @@ import {
   format,
   type ColorLevel,
   parseClock,
-  parseFeedZip,
   resolveStation,
   singaporeClock,
   singaporeToday,
@@ -17,7 +15,6 @@ import {
   typicalJourney,
   arriveByJourney,
 } from "./index.ts";
-import { createMcpServer } from "./mcp.ts";
 import type { Network, Station } from "./network.ts";
 import { configPath, resolveAccountKey, saveAccountKey } from "./node/config.ts";
 import { askSecret, choose, confirm, interactive } from "./node/prompt.ts";
@@ -78,6 +75,11 @@ async function main(argv: string[]): Promise<number | "serving"> {
   if (cmd === "mcp") {
     // Start loading the timetable now so the first tool call is quick.
     store.network().catch((e: Error) => console.error(`mrtiming: ${e.message}`));
+    // Loaded here because the MCP SDK takes a third of a one-question run's start-up.
+    const [{ StdioServerTransport }, { createMcpServer }] = await Promise.all([
+      import("@modelcontextprotocol/sdk/server/stdio.js"),
+      import("./mcp.ts"),
+    ]);
     await createMcpServer(store, VERSION).connect(new StdioServerTransport());
     return "serving";
   }
@@ -85,8 +87,7 @@ async function main(argv: string[]): Promise<number | "serving"> {
   if (cmd === "setup") return setup();
 
   if (cmd === "fetch") {
-    const zip = await store.download();
-    const feed = parseFeedZip(zip);
+    const { zip, feed } = await store.download();
     console.log(`Saved ${tilde(store.zipPath)} (${(zip.length / 1e6).toFixed(1)} MB), data to ${isoDate(feed.feedEndDate)}`);
     return 0;
   }
@@ -176,8 +177,8 @@ async function setup(): Promise<number> {
   }
   process.stdout.write("Checking it by downloading the timetable... ");
   try {
-    const zip = await new FeedStore({ accountKey: key, log: () => {} }).download();
-    console.log(`done, data to ${isoDate(parseFeedZip(zip).feedEndDate)}.`);
+    const { feed } = await new FeedStore({ accountKey: key, log: () => {} }).download();
+    console.log(`done, data to ${isoDate(feed.feedEndDate)}.`);
   } catch (e) {
     console.log("failed.");
     console.error(`${(e as Error).message}\nNothing saved. Check the key and try again.`);

@@ -1,7 +1,8 @@
 export { defaultWalkModel, platformLevel, type WalkModel } from "./walks.ts";
 export { activeServices, singaporeClock, singaporeToday, type IsoDate } from "./calendar.ts";
 export { downloadTrainSchedule } from "./gtfs/datamall.ts";
-export { parseFeed, parseFeedZip, type Feed } from "./gtfs/feed.ts";
+export { parseFeed, parseFeedZip, type Feed, type StopTimes } from "./gtfs/feed.ts";
+export { packFeed, unpackFeed } from "./gtfs/packed.ts";
 export {
   formatClock,
   NoServiceError,

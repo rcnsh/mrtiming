@@ -100,7 +100,7 @@ npm install mrtiming
 ```ts
 import { buildNetwork, parseFeedZip, resolveStation, ServiceDay, typicalJourney, format } from "mrtiming";
 
-const feed = parseFeedZip(zipBytes); // LTA's GTFS Schedule (Train) zip; downloadTrainSchedule(key) fetches it
+const feed = await parseFeedZip(zipBytes); // LTA's GTFS Schedule (Train) zip; downloadTrainSchedule(key) fetches it
 const net = buildNetwork(feed);
 const day = new ServiceDay(feed, net, "2026-12-07");
 const journey = typicalJourney(day, resolveStation(net, "tampines"), resolveStation(net, "orchard"), { at: 9 * 3600 });

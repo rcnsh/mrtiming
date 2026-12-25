@@ -13,7 +13,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
@@ -21,4 +21,9 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - name: Built CLI runs on the oldest supported Node
-        run: npx -y -p node@22 node dist/cli.js --version
+        run: |
+          export MRTIMING_DATA=$(mktemp -d)
+          node -e 'import("./test/fixture.ts").then((f) => fs.writeFileSync(process.env.MRTIMING_DATA + "/gtfs-train.zip", f.fixtureZip()))'
+          oldest() { npx -y -p node@22.0.0 node dist/cli.js "$@"; }
+          oldest time xen zed --at 08:00 --date 2026-12-07
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' | oldest mcp | grep serverInfo

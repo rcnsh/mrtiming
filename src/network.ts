@@ -1,5 +1,5 @@
-import type { Feed } from "./gtfs/feed.ts";
-import { accessWalkSec, defaultWalkModel, platformLevel, transferWalkSec, type Point, type WalkModel } from "./walks.ts";
+import type { Feed, Route } from "./gtfs/feed.ts";
+import { accessWalkSec, defaultWalkModel, platformLevel, transferWalkSec, type PlatformPlace, type Point, type WalkModel } from "./walks.ts";
 
 /**
  * A station as a rider sees it: every platform under one name. GTFS joins an
@@ -18,30 +18,18 @@ export interface Station {
   platformIds: string[];
 }
 
-export interface Platform {
+export interface Platform extends PlatformPlace {
   id: string;
   stationId: string;
-  /** GTFS parent station id. */
-  parent: string;
   /** Station code this platform belongs to (`NS1` at Jurong East). */
   code: string;
   /** Line short names of the trips that stop here (`NS`, `CG`, `SK`). */
   lines: string[];
-  lat: number;
-  lon: number;
-  /** Rough metres above (+) or below (-) street level. */
-  level: number;
   /** Estimated walk between the street and this platform, each way. */
   accessSec: number;
 }
 
-export interface Line {
-  shortName: string;
-  longName: string;
-  /** Hex without `#`, empty when the feed has none. */
-  color: string;
-  textColor: string;
-}
+export type Line = Omit<Route, "id">;
 
 export interface Network {
   stations: Map<string, Station>;
@@ -60,10 +48,7 @@ export function buildNetwork(feed: Feed, walkModel: WalkModel = defaultWalkModel
   const routeLine = new Map<string, string>();
   for (const r of feed.routes) {
     routeLine.set(r.id, r.shortName);
-    const line = lines.get(r.shortName);
-    if (!line) lines.set(r.shortName, { shortName: r.shortName, longName: r.longName, color: r.color, textColor: r.textColor });
-    // Take the colour from any of the line's routes that has one.
-    else if (!line.color && r.color) Object.assign(line, { color: r.color, textColor: r.textColor });
+    if (!lines.has(r.shortName)) lines.set(r.shortName, { shortName: r.shortName, longName: r.longName, color: r.color, textColor: r.textColor });
   }
 
   // The lines calling at each stop, by the stop's index in the feed.
@@ -74,23 +59,20 @@ export function buildNetwork(feed: Feed, walkModel: WalkModel = defaultWalkModel
     if (!line) return;
     for (let r = tripStart[t]!; r < tripStart[t + 1]!; r++) (stopLines[stop[r]!] ??= new Set()).add(line);
   });
-  const platformLines = new Map<string, Set<string>>();
-  feed.stops.forEach((s, i) => {
-    if (stopLines[i]) platformLines.set(s.id, stopLines[i]);
-  });
 
   const byId = new Map(feed.stops.map((s) => [s.id, s]));
   const entrances = new Map<string, Point[]>();
   for (const s of feed.stops) {
-    if (s.locationType !== 2 || !s.parentStation) continue;
+    if (s.locationType !== 2 || !s.parentStation || Number.isNaN(s.lat) || Number.isNaN(s.lon)) continue;
     let list = entrances.get(s.parentStation);
     if (!list) entrances.set(s.parentStation, (list = []));
     list.push({ lat: s.lat, lon: s.lon });
   }
   const stations = new Map<string, Station>();
   const platforms = new Map<string, Platform>();
-  for (const s of feed.stops) {
-    if (s.locationType !== 0 || !platformLines.has(s.id)) continue;
+  for (const [i, s] of feed.stops.entries()) {
+    const calling = stopLines[i];
+    if (s.locationType !== 0 || !calling) continue;
     const parent = byId.get(s.parentStation) ?? s;
     const name = parent.name || s.name;
     const id = slug(name);
@@ -101,7 +83,7 @@ export function buildNetwork(feed: Feed, walkModel: WalkModel = defaultWalkModel
     }
     station.platformIds.push(s.id);
     if (s.code && !station.codes.includes(s.code)) station.codes.push(s.code);
-    const lines = [...platformLines.get(s.id)!].sort();
+    const lines = [...calling].sort();
     const ownLine = lines.find((l) => s.code.startsWith(l)) ?? lines[0]!;
     const place = { lat: s.lat, lon: s.lon, parent: parent.id, level: platformLevel(s.code, ownLine) };
     platforms.set(s.id, {
@@ -139,6 +121,7 @@ export function slug(name: string): string {
   return name
     .toLowerCase()
     .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 }
@@ -150,13 +133,13 @@ export function slug(name: string): string {
  */
 export function resolveStation(net: Network, query: string): Station {
   const q = query.trim();
-  if (!q) throw new StationLookupError(query, []);
   const all = [...net.stations.values()];
   const upper = q.toUpperCase();
   const byCode = all.filter((s) => s.codes.includes(upper));
   if (byCode.length === 1) return byCode[0]!;
 
   const key = slug(q);
+  if (!key) throw new StationLookupError(query, []);
   const exact = net.stations.get(key);
   if (exact) return exact;
 

@@ -1,22 +1,22 @@
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ServiceDay } from "../src/journey.ts";
 import { createMcpServer, type TimetableSource } from "../src/mcp.ts";
 import { buildNetwork } from "../src/network.ts";
 import { DATE_WEEKDAY, fixtureFeed, fixtureWalks } from "./fixture.ts";
 
-
-async function connect() {
+async function connect(changes: Partial<TimetableSource> = {}) {
   const feed = fixtureFeed();
   const net = buildNetwork(feed, fixtureWalks);
   const source: TimetableSource = {
-    network: async () => ({ feed, net }),
+    network: async () => ({ net }),
     day: async (date) => new ServiceDay(feed, net, date),
+    ...changes,
   };
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createMcpServer(source).connect(serverSide);
+  await createMcpServer(source, "0.0.0").connect(serverSide);
   const client = new Client({ name: "test", version: "0" });
   await client.connect(clientSide);
   return client;
@@ -29,8 +29,9 @@ describe("MCP server", () => {
     expect(res.isError).toBeFalsy();
     expect((res.content as { text: string }[])[0]!.text).toContain("to be there by 08:25 (5 min early) nine times in ten");
     expect(res.structuredContent).toMatchObject({ arriveBy: { by: "08:30", earlyMinutes: 5 } });
-    const both = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", at: "08:00", arrive_by: "08:30" } });
+    const both = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "BB2", at: "08:00", arrive_by: "08:30", date: DATE_WEEKDAY } });
     expect(both.isError).toBe(true);
+    expect((both.content as { text: string }[])[0]!.text).toContain("give at or arrive_by, not both");
   });
 
   it("declares the mrtiming mark as its icon", async () => {
@@ -67,6 +68,28 @@ describe("MCP server", () => {
     expect((ambiguous.content as { text: string }[])[0]!.text).toMatch(/matches several stations/);
     const closed = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "zed", at: "12:00", date: DATE_WEEKDAY } });
     expect((closed.content as { text: string }[])[0]!.text).toMatch(/outside service hours/);
+  });
+
+  it("takes stations from the same feed as the day's trains", async () => {
+    // As when a refresh lands between two reads: network() is a feed behind.
+    const client = await connect({ network: async () => ({ net: buildNetwork({ ...fixtureFeed(), trips: [] }, fixtureWalks) }) });
+    const res = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "zed", at: "08:00", date: DATE_WEEKDAY } });
+    expect(res.isError).toBeFalsy();
+  });
+
+  it("reads today's date and the time now at one moment", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-07T23:59:59+08:00") });
+    const feed = fixtureFeed();
+    const net = buildNetwork(feed, fixtureWalks);
+    const client = await connect({
+      day: async (date) => {
+        vi.setSystemTime(new Date("2026-12-08T00:00:01+08:00"));
+        return new ServiceDay(feed, net, date);
+      },
+    });
+    const res = await client.callTool({ name: "journey_time", arguments: { from: "xen", to: "zed" } });
+    vi.useRealTimers();
+    expect(res.structuredContent).toMatchObject({ date: "2026-12-07", at: "23:59" });
   });
 
   it("finds stations, listing candidates when ambiguous", async () => {

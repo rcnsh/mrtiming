@@ -18,6 +18,7 @@ export interface Stop {
   id: string;
   code: string;
   name: string;
+  /** NaN when the feed gives none. */
   lat: number;
   lon: number;
   /** 0 platform, 1 station, 2 entrance. */
@@ -63,7 +64,7 @@ export interface StopTimes {
 export interface CalendarRow {
   serviceId: string;
   /** Monday first, as in calendar.txt. */
-  days: [boolean, boolean, boolean, boolean, boolean, boolean, boolean];
+  days: boolean[];
   startDate: string;
   endDate: string;
 }
@@ -75,11 +76,17 @@ export interface CalendarDate {
   exceptionType: 1 | 2;
 }
 
-/** Unzip a GTFS feed and parse it. */
 export async function parseFeedZip(zip: Uint8Array): Promise<Feed> {
   const files: Record<string, Uint8Array> = {};
   for (const [name, bytes] of Object.entries(await unzip(zip, (n) => n.endsWith(".txt")))) files[name.split("/").pop()!] = bytes;
   return parseFeed(files);
+}
+
+/** A column GTFS requires: a table without it is refused, so a broken download can't replace a good timetable. */
+function need(row: Record<string, string>, file: string, column: string): string {
+  const v = row[column];
+  if (v === undefined) throw new Error(`${file} has no ${column} column`);
+  return v;
 }
 
 /** Parse a GTFS feed from its files, as text or bytes, keyed by file name (`stops.txt`). */
@@ -95,11 +102,11 @@ export function parseFeed(files: Record<string, string | Uint8Array>): Feed {
 
   const stops = table("stops.txt").map(
     (r): Stop => ({
-      id: r.stop_id!,
+      id: need(r, "stops.txt", "stop_id"),
       code: r.stop_code ?? "",
       name: r.stop_name ?? "",
-      lat: Number(r.stop_lat),
-      lon: Number(r.stop_lon),
+      lat: r.stop_lat ? Number(r.stop_lat) : NaN,
+      lon: r.stop_lon ? Number(r.stop_lon) : NaN,
       locationType: Number(r.location_type || 0),
       platformCode: r.platform_code ?? "",
       parentStation: r.parent_station ?? "",
@@ -108,8 +115,8 @@ export function parseFeed(files: Record<string, string | Uint8Array>): Feed {
 
   const routes = table("routes.txt").map(
     (r): Route => ({
-      id: r.route_id!,
-      shortName: r.route_short_name ?? "",
+      id: need(r, "routes.txt", "route_id"),
+      shortName: need(r, "routes.txt", "route_short_name"),
       longName: r.route_long_name ?? "",
       color: r.route_color ?? "",
       textColor: r.route_text_color ?? "",
@@ -118,9 +125,9 @@ export function parseFeed(files: Record<string, string | Uint8Array>): Feed {
 
   const trips = table("trips.txt").map(
     (r): Trip => ({
-      id: r.trip_id!,
-      routeId: r.route_id!,
-      serviceId: r.service_id!,
+      id: need(r, "trips.txt", "trip_id"),
+      routeId: need(r, "trips.txt", "route_id"),
+      serviceId: need(r, "trips.txt", "service_id"),
       headsign: r.trip_headsign ?? "",
     }),
   );
@@ -129,29 +136,20 @@ export function parseFeed(files: Record<string, string | Uint8Array>): Feed {
   if (stopTimesFile === undefined) throw new Error("GTFS feed is missing stop_times.txt");
   const stopTimes = parseStopTimes(typeof stopTimesFile === "string" ? new TextEncoder().encode(stopTimesFile) : stopTimesFile, stops, trips);
 
-  const bit = (v: string | undefined) => v === "1";
   const calendar = table("calendar.txt", false).map(
     (r): CalendarRow => ({
-      serviceId: r.service_id!,
-      days: [
-        bit(r.monday),
-        bit(r.tuesday),
-        bit(r.wednesday),
-        bit(r.thursday),
-        bit(r.friday),
-        bit(r.saturday),
-        bit(r.sunday),
-      ],
-      startDate: r.start_date!,
-      endDate: r.end_date!,
+      serviceId: need(r, "calendar.txt", "service_id"),
+      days: WEEKDAYS.map((day) => need(r, "calendar.txt", day) === "1"),
+      startDate: need(r, "calendar.txt", "start_date"),
+      endDate: need(r, "calendar.txt", "end_date"),
     }),
   );
 
   const calendarDates = table("calendar_dates.txt", false).map(
     (r): CalendarDate => ({
-      serviceId: r.service_id!,
-      date: r.date!,
-      exceptionType: r.exception_type === "1" ? 1 : 2,
+      serviceId: need(r, "calendar_dates.txt", "service_id"),
+      date: need(r, "calendar_dates.txt", "date"),
+      exceptionType: need(r, "calendar_dates.txt", "exception_type") === "1" ? 1 : 2,
     }),
   );
 
@@ -168,13 +166,14 @@ export function parseFeed(files: Record<string, string | Uint8Array>): Feed {
   };
 }
 
+const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
 const LF = 10;
 const CR = 13;
 const COMMA = 44;
 const QUOTE = 34;
 const COLON = 58;
 const SPACE = 32;
-const TAB = 9;
 
 /**
  * stop_times.txt as columns.
@@ -198,7 +197,7 @@ function parseStopTimes(bytes: Uint8Array, stops: Stop[], trips: Trip[]): StopTi
   let rowArr = new Int32Array(0);
   let rowDep = new Int32Array(0);
   const reserve = (rows: number) => {
-    const grown = <T extends Int32Array | Float64Array | Uint16Array>(old: T, fresh: T): T => (fresh.set(old.subarray(0, n) as never), fresh);
+    const grown = <T extends Int32Array | Float64Array | Uint16Array>(old: T, fresh: T): T => (fresh.set(old.subarray(0, n)), fresh);
     rowTrip = grown(rowTrip, new Int32Array(rows));
     rowSeq = grown(rowSeq, new Float64Array(rows));
     rowStop = grown(rowStop, new Uint16Array(rows));
@@ -216,95 +215,86 @@ function parseStopTimes(bytes: Uint8Array, stops: Stop[], trips: Trip[]): StopTi
     n++;
   };
 
-  if (bytes.includes(QUOTE) || (bytes.includes(CR) && !bytes.includes(LF))) {
-    // Quoted fields and old Mac line ends (CR only) need the full CSV parser;
-    // LTA's feed has neither today.
-    const rows = parseCsv(new TextDecoder().decode(bytes));
-    const need = (r: Record<string, string>, name: string) => {
-      const v = r[name];
-      if (v === undefined) throw new Error(`stop_times.txt has no ${name} column`);
-      return v;
-    };
-    reserve(rows.length);
-    for (const r of rows) {
-      add(
-        tripIndex.get(need(r, "trip_id")) ?? -1,
-        stopIndex.get(need(r, "stop_id")) ?? -1,
-        parseSequence(need(r, "stop_sequence")),
-        parseGtfsTime(need(r, "arrival_time")),
-        parseGtfsTime(need(r, "departure_time")),
-      );
-    }
-  } else {
-    const text = new TextDecoder();
-    let pos = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-    let end = bytes.indexOf(LF, pos);
-    if (end < 0) end = bytes.length;
-    const header = text.decode(bytes.subarray(pos, end)).split(",").map((h) => h.trim());
-    const col = (name: string) => {
-      const i = header.indexOf(name);
-      if (i < 0) throw new Error(`stop_times.txt has no ${name} column`);
-      return i;
-    };
-    const cTrip = col("trip_id");
-    const cSeq = col("stop_sequence");
-    const cStop = col("stop_id");
-    const cArr = col("arrival_time");
-    const cDep = col("departure_time");
+  const text = new TextDecoder();
+  const size = bytes.length;
+  let end = bytes.indexOf(LF);
+  if (end < 0) end = size;
+  // `trim` takes off a BOM too.
+  const header = text.decode(bytes.subarray(0, end)).split(",").map((h) => h.trim().replace(/^"(.*)"$/, "$1").trim());
+  const col = (name: string) => {
+    const i = header.indexOf(name);
+    if (i < 0) throw new Error(`stop_times.txt has no ${name} column`);
+    return i;
+  };
+  const cTrip = col("trip_id");
+  const cSeq = col("stop_sequence");
+  const cStop = col("stop_id");
+  const cArr = col("arrival_time");
+  const cDep = col("departure_time");
 
-    // LTA's rows are about 55 bytes; the columns grow if this guess is short.
-    reserve(Math.ceil(bytes.length / 48));
-    // `trim` below takes off spaces and tabs; an id's first sighting is
-    // trimmed as text too, which covers every other kind of white space.
-    const tripOf = new ByteLookup(bytes, trips.length, (id) => tripIndex.get(id.trim()) ?? -1);
-    const stopOf = new ByteLookup(bytes, stops.length, (id) => stopIndex.get(id.trim()) ?? -1);
-    // Where each of the header's columns starts and ends on the current line.
-    const columns = header.length;
-    const from = new Int32Array(columns);
-    const to = new Int32Array(columns);
-    /** Narrow a column to its text, without surrounding spaces. Returns its start; `to` is updated. */
-    const trim = (c: number) => {
-      let a = from[c]!;
-      let b = to[c]!;
-      while (a < b && (bytes[a] === SPACE || bytes[a] === TAB)) a++;
-      while (b > a && (bytes[b - 1] === SPACE || bytes[b - 1] === TAB)) b--;
-      to[c] = b;
-      return (from[c] = a);
-    };
-    // A field the fast readers refuse gets one more chance as text, which
-    // reads anything the full CSV parser's path would, or throws.
-    const field = (c: number) => text.decode(bytes.subarray(from[c]!, to[c]!));
+  // LTA's rows are about 55 bytes; the columns grow if this guess is short.
+  reserve(Math.ceil(size / 48));
+  const idIn = (index: Map<string, number>) => (id: string) => index.get(id.trim().replaceAll('""', '"')) ?? -1;
+  const tripOf = new ByteLookup(bytes, trips.length, idIn(tripIndex));
+  const stopOf = new ByteLookup(bytes, stops.length, idIn(stopIndex));
+  // Where each of the header's columns starts and ends on the current line.
+  const columns = header.length;
+  const from = new Int32Array(columns);
+  const to = new Int32Array(columns);
+  // A field the fast readers refuse (padded, say) gets one more chance as text.
+  const field = (c: number) => text.decode(bytes.subarray(from[c]!, to[c]!));
 
-    const size = bytes.length;
-    for (pos = end + 1; pos < size; pos = end + 1) {
-      // One pass over the line, noting where each field lies.
-      let c = 0;
-      let start = pos;
-      for (end = pos; ; end++) {
-        const ch = end < size ? bytes[end]! : LF;
-        if (ch !== COMMA && ch !== LF) continue;
-        if (c < columns) {
-          from[c] = start;
-          to[c] = end;
-        }
-        c++;
-        start = end + 1;
-        if (ch === LF) break;
+  for (let pos = end + 1; pos < size; pos = end + 1) {
+    // One pass over the line, noting where each field lies. Commas and line
+    // ends inside quotes are part of the field.
+    let c = 0;
+    let start = pos;
+    let quoted = false;
+    let anyQuotes = false;
+    for (end = pos; ; end++) {
+      const ch = end < size ? bytes[end]! : LF;
+      if (ch > COMMA) continue;
+      if (ch === QUOTE) {
+        quoted = !quoted;
+        anyQuotes = true;
+        continue;
       }
-      const last = Math.min(c, columns) - 1;
-      if (to[last]! > from[last]! && bytes[to[last]! - 1] === CR) to[last]!--;
-      if (c === 1 && to[0] === from[0]) continue; // a blank line
-      for (; c < columns; c++) from[c] = to[c] = end; // a short line's missing fields are empty
-
-      let arrival = timeAt(bytes, trim(cArr), to[cArr]!);
-      if (arrival < 0) arrival = parseGtfsTime(field(cArr));
-      let departure = timeAt(bytes, trim(cDep), to[cDep]!);
-      if (departure < 0) departure = parseGtfsTime(field(cDep));
-      let seq = digitsAt(bytes, trim(cSeq), to[cSeq]!);
-      if (seq < 0) seq = parseSequence(field(cSeq));
-      add(tripOf.get(trim(cTrip), to[cTrip]!), stopOf.get(trim(cStop), to[cStop]!), seq, arrival, departure);
+      if (quoted) {
+        if (end >= size) throw new Error("stop_times.txt has a quote that is never closed");
+        continue;
+      }
+      if (ch !== COMMA && ch !== LF) continue;
+      if (c < columns) {
+        from[c] = start;
+        to[c] = end;
+      }
+      c++;
+      start = end + 1;
+      if (ch === LF) break;
     }
+    const last = Math.min(c, columns) - 1;
+    if (to[last]! > from[last]! && bytes[to[last]! - 1] === CR) to[last]!--;
+    if (c === 1 && to[0] === from[0]) continue; // a blank line
+    if (anyQuotes) {
+      for (let i = 0; i <= last; i++) {
+        while (from[i]! < to[i]! && bytes[from[i]!] === SPACE) from[i]!++;
+        while (from[i]! < to[i]! && bytes[to[i]! - 1] === SPACE) to[i]!--;
+        if (to[i]! - from[i]! < 2 || bytes[from[i]!] !== QUOTE || bytes[to[i]! - 1] !== QUOTE) continue;
+        from[i]!++;
+        to[i]!--;
+      }
+    }
+    for (; c < columns; c++) from[c] = to[c] = end; // a short line's missing fields are empty
+
+    let arrival = timeAt(bytes, from[cArr]!, to[cArr]!);
+    if (arrival < 0) arrival = parseGtfsTime(field(cArr));
+    let departure = timeAt(bytes, from[cDep]!, to[cDep]!);
+    if (departure < 0) departure = parseGtfsTime(field(cDep));
+    let seq = digitsAt(bytes, from[cSeq]!, to[cSeq]!);
+    if (seq < 0) seq = parseSequence(field(cSeq));
+    add(tripOf.get(from[cTrip]!, to[cTrip]!), stopOf.get(from[cStop]!, to[cStop]!), seq, arrival, departure);
   }
+  if (n === 0) throw new Error("stop_times.txt has no rows for the feed's trips and stops");
 
   // Counting sort into trips.txt order; rows keep file order within a trip.
   const tripStart = new Uint32Array(trips.length + 1);
@@ -327,7 +317,7 @@ function parseStopTimes(bytes: Uint8Array, stops: Stop[], trips: Trip[]): StopTi
     let sorted = true;
     for (let r = a + 1; r < b && sorted; r++) sorted = seq[r - 1]! <= seq[r]!;
     if (sorted) continue;
-    const order = Array.from({ length: b - a }, (_, i) => a + i).sort((x, y) => seq[x]! - seq[y]! || x - y);
+    const order = Array.from({ length: b - a }, (_, i) => a + i).sort((x, y) => seq[x]! - seq[y]!);
     const stop = order.map((r) => out.stop[r]!);
     const arrival = order.map((r) => out.arrival[r]!);
     const departure = order.map((r) => out.departure[r]!);
@@ -354,10 +344,6 @@ class ByteLookup {
   private readonly value: Int32Array;
   private used = 0;
   private readonly text = new TextDecoder();
-  /** The last lookup: a trip's rows come together, so the same id usually follows. */
-  private lastStart = 0;
-  private lastLength = -1;
-  private lastValue = -1;
 
   constructor(bytes: Uint8Array, expected: number, resolve: (id: string) => number) {
     this.bytes = bytes;
@@ -371,20 +357,6 @@ class ByteLookup {
   }
 
   get(from: number, to: number): number {
-    const { bytes, start, length, mask } = this;
-    const len = to - from;
-    if (len === this.lastLength) {
-      let i = 0;
-      while (i < len && bytes[this.lastStart + i] === bytes[from + i]) i++;
-      if (i === len) return this.lastValue;
-    }
-    const v = this.find(from, to);
-    this.lastStart = from;
-    this.lastLength = len;
-    return (this.lastValue = v);
-  }
-
-  private find(from: number, to: number): number {
     const { bytes, start, length, mask } = this;
     const len = to - from;
     let h = 0x811c9dc5;

@@ -30,7 +30,6 @@ export function toYmd(date: IsoDate): string {
 }
 
 export function addDays(date: IsoDate, days: number): IsoDate {
-  assertIsoDate(date);
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
@@ -38,11 +37,9 @@ export function addDays(date: IsoDate, days: number): IsoDate {
 
 /** 0 Monday … 6 Sunday. */
 export function mondayFirstWeekday(date: IsoDate): number {
-  assertIsoDate(date);
   return (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
 }
 
-/** Today's date in Singapore. */
 export function singaporeToday(now = new Date()): IsoDate {
   return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
 }
@@ -75,14 +72,17 @@ export function timetableDateFor(feed: Feed, date: IsoDate): IsoDate {
   if (ymd <= last) return date;
   const exceptions = new Set(feed.calendarDates.map((d) => d.date));
   const oneOff = new Set(feed.calendar.filter((r) => r.startDate === r.endDate).map((r) => r.serviceId));
-  for (let d = addDays(date, -7); toYmd(d) >= first; d = addDays(d, -7)) {
-    if (toYmd(d) > last || exceptions.has(toYmd(d))) continue;
+  const end = fromYmd(last);
+  const back = (mondayFirstWeekday(end) - mondayFirstWeekday(date) + 7) % 7;
+  for (let d = addDays(end, -back); toYmd(d) >= first; d = addDays(d, -7)) {
+    if (exceptions.has(toYmd(d))) continue;
     const services = activeServices(feed, d);
     if (services.size > 0 && ![...services].some((s) => oneOff.has(s))) return d;
   }
   throw new Error(`LTA's timetable has no regular day to stand in for ${date}`);
 }
 
-function fromYmd(ymd: string): IsoDate {
+/** `YYYYMMDD`, as the feed writes dates, to `YYYY-MM-DD`. */
+export function fromYmd(ymd: string): IsoDate {
   return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
 }

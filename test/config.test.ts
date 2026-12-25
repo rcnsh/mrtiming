@@ -1,21 +1,15 @@
 import { mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configPath, resolveAccountKey, saveAccountKey } from "../src/node/config.ts";
 
 describe("config", () => {
-  const saved = { xdg: process.env.XDG_CONFIG_HOME, key: process.env.LTA_ACCOUNT_KEY };
   beforeEach(async () => {
-    process.env.XDG_CONFIG_HOME = await mkdtemp(join(tmpdir(), "mrtiming-cfg-"));
-    delete process.env.LTA_ACCOUNT_KEY;
+    vi.stubEnv("XDG_CONFIG_HOME", await mkdtemp(join(tmpdir(), "mrtiming-cfg-")));
+    vi.stubEnv("LTA_ACCOUNT_KEY", undefined);
   });
-  afterEach(() => {
-    for (const [k, v] of [["XDG_CONFIG_HOME", saved.xdg], ["LTA_ACCOUNT_KEY", saved.key]] as const) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("has no key until one is saved or set", async () => {
     expect(await resolveAccountKey()).toBeUndefined();
@@ -41,6 +35,15 @@ describe("config", () => {
     expect(await resolveAccountKey()).toEqual({ key: "fixed", source: "config" });
   });
 
+  it("treats JSON without a usable key as no key", async () => {
+    const path = configPath();
+    await mkdir(join(path, ".."), { recursive: true });
+    for (const json of ["null", '{"accountKey": 12345}', '{"accountKey": " "}', "[]"]) {
+      await writeFile(path, json);
+      expect(await resolveAccountKey()).toBeUndefined();
+    }
+  });
+
   it("tightens a looser existing config file to owner-only", async () => {
     const path = configPath();
     await mkdir(join(path, ".."), { recursive: true });
@@ -51,7 +54,7 @@ describe("config", () => {
 
   it("prefers LTA_ACCOUNT_KEY over the saved key", async () => {
     await saveAccountKey("from-file");
-    process.env.LTA_ACCOUNT_KEY = "from-env";
+    vi.stubEnv("LTA_ACCOUNT_KEY", "from-env");
     expect(await resolveAccountKey()).toEqual({ key: "from-env", source: "env" });
   });
 });

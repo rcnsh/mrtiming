@@ -1,31 +1,29 @@
-import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { fixtureFiles } from "./fixture.ts";
+import { fixtureZip } from "./fixture.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
 // Runs the real CLI with an isolated config and cache, never the user's.
-async function run(args: string[], opts: { key?: string; withTimetable?: boolean; brokenTimetable?: boolean } = {}) {
+async function run(args: string[], opts: { key?: string; withTimetable?: boolean; brokenTimetable?: boolean; config?: string } = {}) {
   const data = await mkdtemp(join(tmpdir(), "mrtiming-data-"));
   if (opts.brokenTimetable) await writeFile(join(data, "gtfs-train.zip"), "not a zip");
-  if (opts.withTimetable) {
-    const files = Object.fromEntries(Object.entries(fixtureFiles()).map(([k, v]) => [k, strToU8(v)]));
-    await writeFile(join(data, "gtfs-train.zip"), zipSync(files));
+  if (opts.withTimetable) await writeFile(join(data, "gtfs-train.zip"), fixtureZip());
+  const configHome = await mkdtemp(join(tmpdir(), "mrtiming-cfg-"));
+  if (opts.config !== undefined) {
+    await mkdir(join(configHome, "mrtiming"));
+    await writeFile(join(configHome, "mrtiming", "config.json"), opts.config);
   }
-  const env: NodeJS.ProcessEnv = { ...process.env, MRTIMING_DATA: data, XDG_CONFIG_HOME: await mkdtemp(join(tmpdir(), "mrtiming-cfg-")) };
+  const env: NodeJS.ProcessEnv = { ...process.env, MRTIMING_DATA: data, XDG_CONFIG_HOME: configHome };
   delete env.LTA_ACCOUNT_KEY;
+  delete env.FORCE_COLOR;
   if (opts.key) env.LTA_ACCOUNT_KEY = opts.key;
-  try {
-    return { code: 0, out: execFileSync(process.execPath, [CLI, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
-  } catch (e) {
-    const err = e as { status: number; stdout: string; stderr: string };
-    return { code: err.status, out: err.stdout + err.stderr };
-  }
+  const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return { code: status, out: stdout + stderr };
 }
 
 describe("mrtiming CLI", () => {
@@ -66,10 +64,18 @@ describe("mrtiming CLI", () => {
     expect(both.out).toContain("give --at or --by, not both");
     const early = await run(["time", "xen", "zed", "--early", "5", "--date", "2026-12-07"], { withTimetable: true });
     expect(early.out).toContain("--early only goes with --by");
+    const blank = await run(["time", "xen", "zed", "--by", "", "--date", "2026-12-07"], { withTimetable: true });
+    expect(blank.code).toBe(1);
+    expect(blank.out).toContain('expected a time like 08:00, got ""');
   });
 
   it("refuses setup without a terminal and explains a missing key", async () => {
-    expect((await run(["setup"])).code).toBe(1);
+    // A broken config must not stop the command that replaces it.
+    for (const config of [undefined, "{bad"]) {
+      const setup = await run(["setup"], config === undefined ? {} : { config });
+      expect(setup.code).toBe(1);
+      expect(setup.out).toContain("run it in a terminal");
+    }
     const missing = await run(["time", "a", "b"]);
     expect(missing.code).toBe(1);
     expect(missing.out).toContain("run `mrtiming setup`, or set LTA_ACCOUNT_KEY");
@@ -78,6 +84,6 @@ describe("mrtiming CLI", () => {
   it("rejects unknown commands with usage", async () => {
     const { code, out } = await run(["nope"]);
     expect(code).toBe(1);
-    expect(out).toContain("unknown command: nope");
+    expect(out).toContain("unknown command: nope\nUsage:");
   });
 });

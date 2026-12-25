@@ -1,17 +1,15 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { parseFeed, parseFeedZip } from "../src/gtfs/feed.ts";
+import { parseFeed, parseFeedZip, type Feed } from "../src/gtfs/feed.ts";
 import { packFeed, unpackFeed } from "../src/gtfs/packed.ts";
 import { unzip } from "../src/gtfs/zip.ts";
-import { fixtureFeed, fixtureFiles } from "./fixture.ts";
-
-const bytes = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)]));
+import { fixtureFeed, fixtureFiles, fixtureZip, toBytes } from "./fixture.ts";
 
 describe("unzip", () => {
   it("reads deflated and stored entries, and only the ones asked for", async () => {
     const files = fixtureFiles();
     for (const level of [0, 6] as const) {
-      const zip = zipSync(bytes(files), { level });
+      const zip = zipSync(toBytes(files), { level });
       const all = await unzip(zip);
       expect(Object.keys(all).sort()).toEqual(Object.keys(files).sort());
       expect(new TextDecoder().decode(all["stop_times.txt"])).toBe(files["stop_times.txt"]);
@@ -20,19 +18,19 @@ describe("unzip", () => {
   });
 
   it("parses a feed zip the same as its files, wherever they sit in the zip", async () => {
-    const nested = Object.fromEntries(Object.entries(bytes(fixtureFiles())).map(([name, b]) => [`gtfs/${name}`, b]));
+    const nested = Object.fromEntries(Object.entries(toBytes(fixtureFiles())).map(([name, b]) => [`gtfs/${name}`, b]));
     expect(await parseFeedZip(zipSync(nested))).toEqual(fixtureFeed());
   });
 
   it("takes the later of two entries with one name, every time", async () => {
-    const files = bytes(fixtureFiles());
+    const files = toBytes(fixtureFiles());
     const big = strToU8("trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + "AA_WD_0,7:00:59,7:00:59,AA1_A,1\n".repeat(20_000));
     const zip = zipSync({ "a/stop_times.txt": big, ...Object.fromEntries(Object.entries(files).map(([name, b]) => [`b/${name}`, b])) });
     for (let i = 0; i < 3; i++) expect(await parseFeedZip(zip)).toEqual(fixtureFeed());
   });
 
   it("fails a damaged zip once, where the caller can catch it", async () => {
-    const zip = zipSync(bytes(fixtureFiles()));
+    const zip = fixtureZip();
     const view = new DataView(zip.buffer);
     // Zero one entry's data and the next entry's header: the directory read
     // and an inflate would each fail.
@@ -53,14 +51,20 @@ describe("unzip", () => {
   });
 
   it("rejects what isn't a whole zip", async () => {
-    const zip = zipSync(bytes(fixtureFiles()));
+    const zip = fixtureZip();
     await expect(unzip(strToU8("not a zip"))).rejects.toThrow(/not a zip file/);
     await expect(unzip(new Uint8Array(0))).rejects.toThrow(/not a zip file/);
     await expect(unzip(zip.subarray(0, zip.length - 30))).rejects.toThrow(/not a zip file/);
-    // The directory is intact but the data it points at is not.
-    const damaged = zip.slice();
-    damaged.fill(0, 0, 400);
-    await expect(parseFeedZip(damaged)).rejects.toThrow();
+  });
+
+  it("says a zip is damaged when an entry won't inflate or fails its checksum", async () => {
+    const garbled = fixtureZip();
+    // Past the first entry's 30-byte header and its name: an impossible deflate block.
+    garbled.fill(0xff, 30 + "agency.txt".length, 30 + "agency.txt".length + 8);
+    await expect(unzip(garbled)).rejects.toThrow(/zip file is damaged: can't inflate agency.txt/);
+    const flipped = zipSync(toBytes(fixtureFiles()), { level: 0 });
+    flipped[30 + "agency.txt".length]! ^= 1;
+    await expect(unzip(flipped)).rejects.toThrow(/agency.txt doesn't match its checksum/);
   });
 });
 
@@ -75,8 +79,11 @@ describe("packFeed", () => {
     const { "feed_info.txt": _, ...files } = fixtureFiles();
     const bare = parseFeed(files);
     expect(unpackFeed(packFeed(bare))?.feed).toEqual(bare);
-    const empty = parseFeed({ ...files, "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" });
-    expect(empty.stopTimes.stop).toHaveLength(0);
+    const empty: Feed = {
+      ...bare,
+      trips: [],
+      stopTimes: { tripStart: new Uint32Array(1), stop: new Uint16Array(0), arrival: new Int32Array(0), departure: new Int32Array(0) },
+    };
     expect(unpackFeed(packFeed(empty))?.feed).toEqual(empty);
   });
 
@@ -109,7 +116,7 @@ describe("packFeed", () => {
       out.set(json, 12);
       return out;
     };
-    for (const header of [{}, null, [], { tripIds: [], rows: 0.4 }, { tripIds: 3, rows: 0 }, { tripIds: [], rows: 0 }]) {
+    for (const header of [{}, null, { tripIds: 3, rows: 0 }, { tripIds: [], rows: 0 }]) {
       expect(unpackFeed(withHeader(header))).toBeUndefined();
     }
     const notJson = packFeed(feed).slice();

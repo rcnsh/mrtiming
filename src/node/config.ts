@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -11,13 +11,10 @@ export function configPath(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "mrtiming", "config.json");
 }
 
-interface Config {
-  accountKey?: string;
-}
-
-async function readConfig(): Promise<Config> {
+/** Whatever JSON the file holds: a person can have edited it. */
+async function readConfig(): Promise<unknown> {
   try {
-    return JSON.parse(await readFile(configPath(), "utf8")) as Config;
+    return JSON.parse(await readFile(configPath(), "utf8"));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
     // A JSON parse error quotes part of the file, which holds the key.
@@ -32,19 +29,17 @@ export type KeySource = "env" | "config";
 export async function resolveAccountKey(): Promise<{ key: string; source: KeySource } | undefined> {
   const env = process.env.LTA_ACCOUNT_KEY?.trim();
   if (env) return { key: env, source: "env" };
-  const saved = (await readConfig()).accountKey?.trim();
-  return saved ? { key: saved, source: "config" } : undefined;
+  const saved = ((await readConfig()) as { accountKey?: unknown } | null)?.accountKey;
+  const key = typeof saved === "string" ? saved.trim() : "";
+  return key ? { key, source: "config" } : undefined;
 }
 
 export async function saveAccountKey(key: string): Promise<string> {
   const path = configPath();
   const dir = join(path, "..");
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  // An unreadable config is replaced, so `mrtiming setup` can repair it.
-  const config = { ...(await readConfig().catch(() => ({}))), accountKey: key };
   const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
-  await chmod(tmp, 0o600);
+  await writeFile(tmp, JSON.stringify({ accountKey: key }, null, 2) + "\n", { mode: 0o600 });
   await rename(tmp, path);
   return path;
 }

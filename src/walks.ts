@@ -48,6 +48,7 @@ export interface Point {
 }
 
 export interface PlatformPlace extends Point {
+  /** GTFS parent station id. */
   parent: string;
   /** Metres above (+) or below (-) street level. */
   level: number;
@@ -95,7 +96,6 @@ export function distanceM(a: Point, b: Point): number {
   return Math.sqrt(x * x + y * y) * 6_371_000;
 }
 
-/** Walking between two platforms of one station. */
 export function transferWalkSec(a: PlatformPlace, b: PlatformPlace, m: WalkModel): number {
   const d = distanceM(a, b);
   if (a.parent === b.parent && d < SAME_SPOT_M && Math.abs(a.level - b.level) < 1) return m.crossPlatformSec;
@@ -116,7 +116,6 @@ export function accessWalkSec(p: PlatformPlace, entrances: Point[], m: WalkModel
   return Math.round(m.accessOverheadSec + (d * m.detour) / m.speedMps + Math.abs(p.level) * m.verticalSecPerMetre);
 }
 
-/** One standard deviation of a walk estimate. */
 export function walkSigma(sec: number, m: WalkModel): number {
   return sec > 0 ? m.uncertainty.relative * sec + m.uncertainty.floorSec : 0;
 }

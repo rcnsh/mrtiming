@@ -4,7 +4,7 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import pkg from "../package.json" with { type: "json" };
 import { createMcpServer } from "../src/mcp.ts";
-import type { Env, ExecutionContext, ScheduledController } from "./env.ts";
+import type { Env, ExecutionContext } from "./env.ts";
 import { R2Timetable, TIMETABLE_KEY } from "./timetable.ts";
 
 // One per isolate, so the parsed timetable outlives a request.
@@ -12,14 +12,20 @@ let timetable: R2Timetable | undefined;
 const source = (env: Env) => (timetable ??= new R2Timetable(env.TIMETABLE, env.LTA_ACCOUNT_KEY));
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (pathname === "/mcp") return mcp(request, env);
-    if (pathname === "/" && request.method === "GET") return status(request, env);
+    if (pathname === "/mcp") {
+      const answer = mcp(request, env);
+      // Other requests may be waiting on a timetable this one started
+      // loading, so finish it even if this client goes away.
+      ctx.waitUntil(answer);
+      return answer;
+    }
+    if (pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return status(request, env);
     return new Response("Not found\n", { status: 404 });
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(_controller: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       source(env)
         .refresh()

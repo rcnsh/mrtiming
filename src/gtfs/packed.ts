@@ -17,7 +17,7 @@ import type { Feed, Trip } from "./feed.ts";
  * saved feed from before a parsing fix apart from one after it.
  */
 const MAGIC = 0x4654524d; // "MRTF"
-const VERSION = 1;
+const VERSION = 2;
 
 interface Header {
   /** Names what the feed was parsed from, so a stale file can be told from a current one. */
@@ -32,8 +32,8 @@ interface Header {
   tripHeadsigns: Interned;
   calendar: Feed["calendar"];
   calendarDates: Feed["calendarDates"];
-  feedEndDate?: string;
-  feedVersion?: string;
+  feedEndDate: Feed["feedEndDate"];
+  feedVersion: Feed["feedVersion"];
 }
 
 interface Interned {
@@ -69,8 +69,8 @@ export function packFeed(feed: Feed, source = ""): Uint8Array {
     tripHeadsigns: intern(feed.trips.map((t) => t.headsign)),
     calendar: feed.calendar,
     calendarDates: feed.calendarDates,
-    ...(feed.feedEndDate !== undefined && { feedEndDate: feed.feedEndDate }),
-    ...(feed.feedVersion !== undefined && { feedVersion: feed.feedVersion }),
+    feedEndDate: feed.feedEndDate,
+    feedVersion: feed.feedVersion,
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
   const body = 12 + Math.ceil(json.length / 4) * 4;
@@ -98,22 +98,20 @@ export function unpackFeed(bytes: Uint8Array): { feed: Feed; source: string } | 
   try {
     return unpack(bytes);
   } catch {
-    // Right prefix, wrong shape inside: not a file this version wrote.
+    // Too short, or the wrong shape inside: not a file this version wrote.
     return undefined;
   }
 }
 
 function unpack(bytes: Uint8Array): { feed: Feed; source: string } | undefined {
-  if (bytes.length < 12) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== VERSION) return undefined;
   const jsonLength = view.getUint32(8, true);
-  if (12 + jsonLength > bytes.length) return undefined;
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + jsonLength))) as Header;
   const trips = header.tripIds.length;
   const rows = header.rows;
   let at = 12 + Math.ceil(jsonLength / 4) * 4;
-  if (!Number.isInteger(rows) || bytes.length !== at + (trips + 1) * 4 + rows * 10) return undefined;
+  if (bytes.length !== at + (trips + 1) * 4 + rows * 10) return undefined;
   // A typed array can only sit on memory aligned to its element size. A file
   // read whole starts aligned; anything else is copied.
   const column = <T>(make: (buffer: ArrayBufferLike, offset: number, length: number) => T, width: number, length: number): T => {

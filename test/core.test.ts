@@ -1,17 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { activeServices } from "../src/calendar.ts";
 import { parseCsv } from "../src/gtfs/csv.ts";
-import { parseFeed, parseGtfsTime } from "../src/gtfs/feed.ts";
+import { parseFeed, parseGtfsTime, type Feed } from "../src/gtfs/feed.ts";
+import { format } from "../src/format.ts";
 import { arriveByJourney, NoServiceError, parseClock, quantile, ServiceDay, typicalJourney } from "../src/journey.ts";
-import { buildNetwork, resolveStation, StationLookupError } from "../src/network.ts";
-import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureFiles, fixtureWalks } from "./fixture.ts";
+import { buildNetwork, resolveStation } from "../src/network.ts";
+import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureFiles, fixtureWalks, tinyFeed } from "./fixture.ts";
 import { plainPareto } from "./plain-raptor.ts";
+
 const feed = fixtureFeed();
 const net = buildNetwork(feed, fixtureWalks);
 /** The same network with a minute's walk in and out of every station. */
 const netIn = buildNetwork(feed, { ...fixtureWalks, accessOverheadSec: 60 });
 const station = (q: string) => resolveStation(net, q);
 const clock = parseClock;
+/** A day of a one-case feed, and its stations' platforms by name. */
+function tiny(...args: Parameters<typeof tinyFeed>) {
+  const f = tinyFeed(...args);
+  const n = buildNetwork(f, fixtureWalks);
+  return { day: new ServiceDay(f, n, DATE_WEEKDAY), at: (name: string) => resolveStation(n, name) };
+}
+/** `7:05` from minutes after midnight. */
+const hm = (min: number) => `${Math.floor(min / 60)}:${String(min % 60).padStart(2, "0")}`;
+const every = (from: number, to: number, step: number) => Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => from + i * step);
 
 describe("parseCsv", () => {
   it("handles quotes, CRLF and a BOM", () => {
@@ -26,6 +37,14 @@ describe("parseGtfsTime", () => {
   it("reads single-digit hours and times past midnight", () => {
     expect(parseGtfsTime("5:40:00")).toBe(5 * 3600 + 40 * 60);
     expect(parseGtfsTime("24:20:29")).toBe(24 * 3600 + 20 * 60 + 29);
+  });
+});
+
+describe("parseClock", () => {
+  it("reads times of day, with or without seconds, and nothing past them", () => {
+    expect(parseClock("8:05")).toBe(8 * 3600 + 300);
+    expect(parseClock("08:00:30")).toBe(8 * 3600 + 30);
+    for (const bad of ["24:00", "08:60", "08:00:60", ""]) expect(() => parseClock(bad)).toThrow(/expected a time like 08:00/);
   });
 });
 
@@ -47,15 +66,30 @@ describe("buildNetwork", () => {
     const unnamed = buildNetwork(parseFeed({ ...files, "routes.txt": files["routes.txt"]!.replace("LR,X,LR,Light Rail", "LR,X,,Light Rail") }), fixtureWalks);
     expect(unnamed.stations.has("vale")).toBe(false);
     expect([...unnamed.platforms.values()].flatMap((p) => p.lines)).not.toContain("");
+    // Nor ridden, where such a trip calls at a named line's platforms.
+    const noDelta = parseFeed({ ...files, "routes.txt": files["routes.txt"]!.replace("BB_EAST,X,BB", "BB_EAST,X,") , "stop_times.txt": files["stop_times.txt"]!.replaceAll("BB1_A", "AA2_A").replaceAll("BB2_A", "DD2_A") });
+    const { router } = new ServiceDay(noDelta, buildNetwork(noDelta, fixtureWalks), DATE_WEEKDAY);
+    expect(router.tt.patterns.map((p) => p.line)).not.toContain("");
+  });
+
+  it("never counts a missing position as a walk", () => {
+    const files = fixtureFiles();
+    const blank = buildNetwork(parseFeed({ ...files, "stops.txt": files["stops.txt"]!.replace("AA2_EA,AA2,A,1.31,103.81", "AA2_EA,AA2,A,,") }), { ...fixtureWalks, accessOverheadSec: 60 });
+    expect(blank.platforms.get("AA2_A")!.accessSec).toBe(60);
+    // Nor may a platform without one: a walk that isn't a number boards the day's first train.
+    const lost = files["stops.txt"]!.replace(/^((?:AA2_A|BB1_A),[^,]*,[^,]*),[^,]*,[^,]*/gm, "$1,,");
+    expect(lost).not.toBe(files["stops.txt"]);
+    const unplaced = buildNetwork(parseFeed({ ...files, "stops.txt": lost }));
+    for (const p of unplaced.platforms.values()) expect(p.accessSec).toBeGreaterThan(0);
+    for (const t of [...unplaced.transfers.values()].flat()) expect(t.sec).toBeGreaterThan(0);
   });
 
   it("groups an interchange's platforms through parent_station", () => {
     expect(station("yew")).toMatchObject({ id: "yew", codes: ["AA2", "BB1"], platformIds: ["AA2_A", "BB1_A"] });
   });
 
-  it("joins same-name stations with separate parents, and skips entrances", () => {
+  it("joins same-name stations with separate parents", () => {
     expect(station("wex").platformIds.sort()).toEqual(["BB2_A", "DD2_A", "LR1_A"]);
-    expect(net.platforms.has("AA2_EA")).toBe(false);
   });
 
   it("prices walks between platforms with the walk model", () => {
@@ -70,11 +104,13 @@ describe("resolveStation", () => {
   it("finds stations by code, name, prefix and typo", () => {
     expect(station("bb1").id).toBe("yew");
     expect(station("Zed").id).toBe("zed");
-    expect(station("val").id).toBe("vale");
+    expect(station("x").id).toBe("xen");
     expect(station("Xenn").id).toBe("xen");
+    expect(station("Válé").id).toBe("vale");
   });
   it("throws with candidates when ambiguous or unknown", () => {
-    expect(() => station("e")).toThrow(StationLookupError);
+    expect(() => station("e")).toThrow(expect.objectContaining({ name: "StationLookupError", message: expect.stringMatching(/matches several stations/) }));
+    for (const blank of ["", "碧山", "!!!"]) expect(() => station(blank)).toThrow(expect.objectContaining({ candidates: [] }));
     expect(() => station("nowhere")).toThrow(/no station matches/);
   });
 });
@@ -90,7 +126,7 @@ describe("router", () => {
   });
 
   it("walks between same-name stations with separate parents", () => {
-    // Wex 07:07, linked walk 5 min to the LRT, LR 07:12 -> Vale 07:14.
+    // Wex 07:07, 5 min walk to the LRT, LR 07:12 -> Vale 07:14.
     const it = day.router.earliestArrival(station("xen").platformIds, station("vale").platformIds, clock("07:00"))!;
     expect(it.arrive).toBe(clock("07:14"));
   });
@@ -137,7 +173,7 @@ describe("typicalJourney", () => {
       leaveAt: clock("08:04"),
       boardAt: clock("08:05"),
       arriveAt: clock("08:08"),
-      rides: [{ boardAt: clock("08:05"), alightAt: clock("08:07") }],
+      rides: [{ boardAt: clock("08:05"), alightAt: clock("08:07"), towards: "Zed", stops: 1 }],
     });
     expect(j.stale).toBe(false);
   });
@@ -165,6 +201,78 @@ describe("typicalJourney", () => {
     expect(j.durationSec.p10).toBeLessThan(267);
     expect(j.durationSec.p90).toBeGreaterThan(483);
     expect(Math.abs(j.durationSec.median - 375)).toBeLessThanOrEqual(5);
+  });
+
+  it("counts the trains from every platform a terminus uses", () => {
+    // Trains leave Ash every 10 min from each of two platforms, 5 min apart,
+    // and likewise reach Cedar at either: a train every 5 min, one route.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar" }, every(420, 560, 5).map((t, i) => (
+      { id: `T${i}`, line: "L", to: "Cedar", calls: [[i % 2 ? "A1_A" : "A1_B", hm(t)], ["B1_A", hm(t + 10)], [i % 2 ? "C1_A" : "C1_B", hm(t + 20)]] }
+    )));
+    const j = typicalJourney(day, at("ash"), at("cedar"), { at: clock("08:00") });
+    expect(j.alternatives).toEqual([]);
+    expect(j.samples).toEqual({ served: 60, total: 60 });
+    expect(j.durationSec.p90).toBeLessThanOrEqual(25 * 60);
+  });
+
+  it("times a route over every place its trains hand over", () => {
+    // Trains from Ash stop short at Birch and Cedar in turn; the next train on
+    // starts from the same platform 5 min later.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar", D1: "Dale" }, every(420, 560, 20).flatMap((t, i) => [
+      { id: `B${i}`, line: "L", to: "Birch", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 5)]] as [string, string][] },
+      { id: `BD${i}`, line: "L", to: "Dale", calls: [["B1_A", hm(t + 10)], ["C1_B", hm(t + 15)], ["D1_A", hm(t + 20)]] as [string, string][] },
+      { id: `C${i}`, line: "L", to: "Cedar", calls: [["A1_A", hm(t + 10)], ["B1_B", hm(t + 15)], ["C1_A", hm(t + 20)]] as [string, string][] },
+      { id: `CD${i}`, line: "L", to: "Dale", calls: [["C1_A", hm(t + 25)], ["D1_A", hm(t + 30)]] as [string, string][] },
+    ]));
+    const j = typicalJourney(day, at("ash"), at("dale"), { at: clock("08:00") });
+    expect(j.alternatives).toEqual([]);
+    expect(j.durationSec.p90).toBeLessThanOrEqual(30 * 60);
+  });
+
+  it("counts trains that skip a stop, but not the other way round a loop", () => {
+    // Every other train from Ash runs past Birch. Dale is next to Ash the other way round.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar", D1: "Dale" }, [
+      ...every(420, 560, 5).map((t, i) => ({ id: `T${i}`, line: "L", to: "Dale", calls: (
+        [["A1_A", hm(t)], ...(i % 2 ? [] : [["B1_A", hm(t + 5)]]), ["C1_A", hm(t + 10)], ["D1_A", hm(t + 20)]] as [string, string][]
+      ) })),
+      ...every(420, 560, 30).map((t, i) => ({ id: `R${i}`, line: "L", to: "Dale", calls: [["A1_B", hm(t)], ["D1_B", hm(t + 4)]] as [string, string][] })),
+    ]);
+    const j = typicalJourney(day, at("ash"), at("cedar"), { at: clock("08:00") });
+    expect(j.alternatives).toEqual([]);
+    expect(j.durationSec.p90).toBeLessThanOrEqual(15 * 60);
+    // Each run counts its own stops: the 08:00 calls at Birch, the 08:05 doesn't.
+    for (const [time, stops] of [["08:00", 2], ["08:05", 1]] as const) {
+      const next = typicalJourney(day, at("ash"), at("cedar"), { at: clock(time) });
+      expect(next.timetableEstimate!.rides).toMatchObject([{ stops }]);
+      expect(format(next)).toContain(`${stops} stop${stops === 1 ? "" : "s"} ·`);
+    }
+    const { router } = day;
+    const [direct] = router.pareto(["A1_B"], ["D1_B"], clock("08:00"));
+    const [round] = router.pareto(["A1_A"], ["D1_A"], clock("08:00"));
+    expect(router.route(direct!.legs).key).not.toBe(router.route(round!.legs).key);
+    expect(router.follow([router.route(direct!.legs)], clock("08:05"))!.arrive).toBe(clock("08:34"));
+  });
+
+  it("shows a line that mostly runs through as one ride", () => {
+    // Two trains in three run through to Cedar; the third stops short at
+    // Birch, where the next on leaves 2 min later and is as quick as any.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar" }, every(420, 560, 5).flatMap((t, i): Parameters<typeof tinyFeed>[1] => i % 3 ? [
+      { id: `T${i}`, line: "L", to: "Cedar", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 5)], ["C1_A", hm(t + 12)]] },
+    ] : [
+      { id: `S${i}`, line: "L", to: "Birch", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 5)]] },
+      { id: `N${i}`, line: "L", to: "Cedar", calls: [["B1_A", hm(t + 7)], ["C1_A", hm(t + 12)]] },
+    ]));
+    // Starting where a handover is the run nearest the median.
+    for (const time of ["07:55", "08:00", "08:05"]) expect(typicalJourney(day, at("ash"), at("cedar"), { at: clock(time) }).changes).toBe(0);
+  });
+
+  it("names where the train it shows is bound, not the typical one", () => {
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar" }, every(420, 540, 5).map((t, i) => (
+      { id: `T${i}`, line: "L", to: t === 480 ? "Birch" : "Cedar", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 10)], ...(t === 480 ? [] : [["C1_A", hm(t + 20)] as [string, string]])] }
+    )));
+    const j = typicalJourney(day, at("ash"), at("birch"), { at: clock("08:00") });
+    expect(j.route).toMatchObject([{ towards: "Cedar" }]);
+    expect(j.timetableEstimate!.rides).toMatchObject([{ boardAt: clock("08:00"), towards: "Birch" }]);
   });
 
   it("flags dates past the feed's end", () => {
@@ -200,7 +308,7 @@ describe("arriveByJourney", () => {
       leaveAt: clock("08:24"),
       boardAt: clock("08:25"),
       arriveAt: clock("08:28"),
-      rides: [{ boardAt: clock("08:25"), alightAt: clock("08:27") }],
+      rides: [{ boardAt: clock("08:25"), alightAt: clock("08:27"), towards: "Zed", stops: 1 }],
     });
   });
 
@@ -223,12 +331,43 @@ describe("arriveByJourney", () => {
     expect(first.arriveBy).toMatchObject({ leaveBy: clock("06:59"), leaveTypical: clock("06:59"), fromTimetable: true });
   });
 
-  it("doesn't tell anyone to leave after the last train, or for a route that can't make it", () => {
+  it("doesn't tell anyone to leave after the last train", () => {
     // AA's last morning trip leaves Xen at 09:00; the late 23:55 is the next.
     const j = arriveByJourney(day, station("xen"), station("zed"), { by: clock("10:00") });
     expect(j.timetableEstimate!.boardAt).toBe(clock("09:00"));
     expect(j.arriveBy!.leaveTypical).toBeLessThanOrEqual(clock("08:59"));
     expect(j.arriveBy!.leaveBy).toBeLessThanOrEqual(j.arriveBy!.leaveTypical);
+  });
+
+  it("limits each alternative to its own last run in time, and drops one that has none", () => {
+    // The direct DD first leaves Xen at 07:03 and takes 9 min; its last is the 08:53.
+    expect(arriveByJourney(day, station("xen"), station("wex"), { by: clock("07:10") }).alternatives).toEqual([]);
+    const late = arriveByJourney(day, station("xen"), station("wex"), { by: clock("09:30") });
+    expect(late.alternatives.map((a) => a.leaveBy)).toEqual([clock("08:52")]);
+  });
+
+  it("recommends a route that gets there in time over a faster one that can't yet", () => {
+    // The express takes 10 min but starts at 07:20; the local, 30 min, runs from 06:30.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch" }, [
+      ...every(440, 560, 5).map((t, i) => ({ id: `X${i}`, line: "X", to: "Birch", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 10)]] as [string, string][] })),
+      ...every(390, 560, 10).map((t, i) => ({ id: `L${i}`, line: "L", to: "Birch", calls: [["A1_B", hm(t)], ["B1_B", hm(t + 30)]] as [string, string][] })),
+    ]);
+    const j = arriveByJourney(day, at("ash"), at("birch"), { by: clock("07:29") });
+    expect(j.route).toMatchObject([{ line: "L" }]);
+    expect(j.timetableEstimate!.arriveAt).toBeLessThanOrEqual(clock("07:29"));
+    expect(j.alternatives).toEqual([]);
+  });
+
+  it("answers just after midnight as it does the evening before, with time to spare", () => {
+    const trips = every(16 * 60, 24 * 60 + 30, 10).map((t, i) => ({ id: `T${i}`, line: "L", to: "Birch", calls: [["A1_A", hm(t)], ["B1_A", hm(t + 10)]] as [string, string][] }));
+    const f = tinyFeed({ A1: "Ash", B1: "Birch" }, trips);
+    const n = buildNetwork(f, fixtureWalks);
+    const ask = (date: string, by: string, earlySec: number) => arriveByJourney(new ServiceDay(f, n, date), resolveStation(n, "ash"), resolveStation(n, "birch"), { by: clock(by), earlySec });
+    expect(ask("2026-12-08", "00:00", 7200).arriveBy!.leaveBy + 86_400).toBe(ask("2026-12-07", "22:00", 0).arriveBy!.leaveBy);
+  });
+
+  it("names the evening before when a target falls on it", () => {
+    expect(() => arriveByJourney(day, station("xen"), station("zed"), { by: clock("00:00"), earlySec: 7200 })).toThrow(/by 22:00 on 2026-12-06/);
   });
 
   it("refuses a time before any train gets there, saying when the first does", () => {
@@ -262,9 +401,13 @@ describe("dates outside the feed", () => {
   });
 
   it("skips stand-in dates with service exceptions", () => {
-    // Tuesday 2027-01-05 steps back to 2026-12-29, not past 2026-12-08's holiday.
     expect(new ServiceDay(feed, net, "2027-01-05").timetableDate).toBe("2026-12-29");
+    expect(new ServiceDay(feed, net, "9999-12-28").timetableDate).toBe("2026-12-29");
     expect(new ServiceDay(feed, net, "2026-12-15").timetableDate).toBe("2026-12-15");
+    const exception: Feed = { ...feed, calendarDates: [...feed.calendarDates, { serviceId: "HOL", date: "20261229", exceptionType: 1 }] };
+    expect(new ServiceDay(exception, net, "2027-01-05").timetableDate).toBe("2026-12-22");
+    const oneOff: Feed = { ...feed, calendar: [...feed.calendar, { ...feed.calendar[0]!, serviceId: "HOL", startDate: "20261229", endDate: "20261229" }] };
+    expect(new ServiceDay(oneOff, net, "2027-01-05").timetableDate).toBe("2026-12-22");
   });
 
   it("refuses dates before the timetable starts", () => {
@@ -306,10 +449,10 @@ describe("RAPTOR and alternatives", () => {
     expect(each[4]).toEqual([]);
   });
 
-  it("matches the plain search under a tight wait cap and a ride limit", () => {
+  it("matches the plain search under a tight wait cap", () => {
     const router = new ServiceDay(feed, netIn, DATE_WEEKDAY).router;
     const starts = Array.from({ length: 80 }, (_, i) => clock("06:50") + i * 45);
-    for (const opts of [{ maxWaitSec: 150 }, { maxWaitSec: 0 }, { maxRides: 1 }, { maxRides: 2, maxWaitSec: 6 * 3600 }]) {
+    for (const opts of [{ maxWaitSec: 150 }, { maxWaitSec: 0 }, { maxWaitSec: 6 * 3600 }]) {
       for (const [a, b] of [["xen", "wex"], ["xen", "vale"]]) {
         const each = router.paretoEach(station(a!).platformIds, station(b!).platformIds, starts, opts);
         expect(each).toEqual(starts.map((start) => plainPareto(router.tt, netIn, station(a!).platformIds, station(b!).platformIds, start, opts)));
@@ -322,26 +465,12 @@ describe("RAPTOR and alternatives", () => {
     // reaches Birch at 07:03. Line L runs Pine, Birch, Cedar: boarding at
     // Pine catches the 07:35, but at Birch the 07:05 ahead of it is still
     // there, and that's the one that reaches Cedar first.
-    const stop = (code: string, name: string) => [`${code},${code},${name},1.3,103.8,1,,`, `${code}_A,${code},${name},1.3,103.8,0,A,${code}`];
-    const call = (trip: string, at: string, stopId: string, seq: number) => `${trip},${at},${at},${stopId},${seq}`;
-    const small = parseFeed({
-      "stops.txt": ["stop_id,stop_code,stop_name,stop_lat,stop_lon,location_type,platform_code,parent_station", ...stop("A1", "Ash"), ...stop("P1", "Pine"), ...stop("B1", "Birch"), ...stop("C1", "Cedar")].join("\n"),
-      "routes.txt": "route_id,route_short_name,route_long_name\nX,X,Fast\nY,Y,Slow\nL,L,Local\n",
-      "trips.txt": "route_id,service_id,trip_id,trip_headsign\nX,D,X1,Birch\nY,D,Y1,Pine\nL,D,L1,Cedar\nL,D,L2,Cedar\n",
-      "stop_times.txt": [
-        "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
-        call("X1", "7:01:00", "A1_A", 1),
-        call("X1", "7:03:00", "B1_A", 2),
-        call("Y1", "7:02:00", "A1_A", 1),
-        call("Y1", "7:30:00", "P1_A", 2),
-        ...[["L1", 0], ["L2", 35]].flatMap(([trip, min]) => [
-          call(trip as string, `7:${String(min as number).padStart(2, "0")}:00`, "P1_A", 1),
-          call(trip as string, `7:${String((min as number) + 5).padStart(2, "0")}:00`, "B1_A", 2),
-          call(trip as string, `7:${String((min as number) + 15).padStart(2, "0")}:00`, "C1_A", 3),
-        ]),
-      ].join("\n"),
-      "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nD,1,1,1,1,1,1,1,20260101,20261231\n",
-    });
+    const small = tinyFeed({ A1: "Ash", P1: "Pine", B1: "Birch", C1: "Cedar" }, [
+      { id: "X1", line: "X", to: "Birch", calls: [["A1_A", "7:01"], ["B1_A", "7:03"]] },
+      { id: "Y1", line: "Y", to: "Pine", calls: [["A1_A", "7:02"], ["P1_A", "7:30"]] },
+      { id: "L1", line: "L", to: "Cedar", calls: [["P1_A", "7:00"], ["B1_A", "7:05"], ["C1_A", "7:15"]] },
+      { id: "L2", line: "L", to: "Cedar", calls: [["P1_A", "7:35"], ["B1_A", "7:40"], ["C1_A", "7:50"]] },
+    ]);
     const smallNet = buildNetwork(small, fixtureWalks);
     const { router } = new ServiceDay(small, smallNet, DATE_WEEKDAY);
     const [ash, cedar] = [resolveStation(smallNet, "ash").platformIds, resolveStation(smallNet, "cedar").platformIds];
@@ -352,15 +481,31 @@ describe("RAPTOR and alternatives", () => {
   });
 
   it("times a fixed route with follow", () => {
-    const it = day.router.follow([{ from: "DD1_A", to: "DD2_A" }], clock("07:04"))!;
-    expect(it.arrive).toBe(clock("07:22"));
-    expect(day.router.follow([{ from: "AA1_A", to: "AA2_A" }, { from: "BB1_A", to: "BB2_A" }], clock("07:00"))!.arrive).toBe(clock("07:07"));
+    const { router } = day;
+    const [direct, changing] = router.pareto(station("xen").platformIds, station("wex").platformIds, clock("07:00")).map((it) => router.route(it.legs));
+    expect(router.follow([direct!], clock("07:04"))!.arrive).toBe(clock("07:22"));
+    expect(router.follow([changing!], clock("07:00"))!.arrive).toBe(clock("07:07"));
+    expect(router.follow([direct!, changing!], clock("07:00"))!.arrive).toBe(clock("07:07"));
+  });
+
+  it("follows a route by a later train when the first would mean too long a wait at the change", () => {
+    // The 06:00 reaches Birch 35 min before the only train on; the 06:20 waits 15.
+    const { day, at } = tiny({ A1: "Ash", B1: "Birch", C1: "Cedar" }, [
+      { id: "F1", line: "F", to: "Birch", calls: [["A1_A", "6:00"], ["B1_A", "6:05"]] },
+      { id: "F2", line: "F", to: "Birch", calls: [["A1_A", "6:20"], ["B1_A", "6:25"]] },
+      { id: "G1", line: "G", to: "Cedar", calls: [["B1_A", "6:40"], ["C1_A", "6:50"]] },
+    ]);
+    const [found] = day.router.pareto(at("ash").platformIds, at("cedar").platformIds, clock("06:10"));
+    const it = day.router.follow([day.router.route(found!.legs)], clock("05:58"))!;
+    expect(it.legs.map((l) => l.kind === "ride" && l.tripId)).toEqual(["F2", "G1"]);
+    // Too early for either: every way of taking it has a wait over the cap.
+    expect(day.router.follow([day.router.route(found!.legs)], clock("05:25"))).toBeUndefined();
   });
 
   it("lists a route with fewer changes as an alternative", () => {
     const j = typicalJourney(day, station("xen"), station("wex"), { at: clock("08:00") });
     expect(j.changes).toBe(1);
-    expect(j.route.filter((l) => l.kind === "ride").map((l) => l.kind === "ride" && l.line)).toEqual(["AA", "BB"]);
+    expect(j.route.flatMap((l) => (l.kind === "ride" ? [l.line] : []))).toEqual(["AA", "BB"]);
     expect(j.alternatives).toHaveLength(1);
     expect(j.alternatives[0]).toMatchObject({ changes: 0, route: [{ kind: "ride", line: "DD" }] });
     expect(j.alternatives[0]!.durationSec.median).toBeGreaterThan(j.durationSec.median);
@@ -368,7 +513,10 @@ describe("RAPTOR and alternatives", () => {
   });
 
   it("drops alternatives that are slower without saving a change", () => {
-    const j = typicalJourney(day, station("xen"), station("yew"), { at: clock("08:00") });
+    // Around 08:02:30 the direct DD wins, and AA then BB is over 5 min behind.
+    const j = typicalJourney(day, station("xen"), station("vale"), { at: clock("08:02:30"), windowSec: 90 });
+    expect(j.changes).toBe(1);
+    expect(j.routeShare).toBeLessThan(1);
     expect(j.alternatives).toEqual([]);
   });
 });

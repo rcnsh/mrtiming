@@ -6,5 +6,4 @@ dist/
 data/
 *.zip
 *.pb
-.wrangler.deploy.jsonc
 .domain.local

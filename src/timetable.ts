@@ -3,20 +3,24 @@ import type { Feed } from "./gtfs/feed.ts";
 import type { Network } from "./network.ts";
 
 const DAY = 86_400;
-const LOOKBACK = 2 * 3600;
+/**
+ * How far before midnight the previous day's trips are kept: an arrive-by
+ * just after midnight can ask for 2 hours to spare, and its search looks 4
+ * hours before that, then samples around what it finds.
+ */
+const LOOKBACK = 8 * 3600;
 
 /**
  * One service date's trains grouped for RAPTOR. A pattern is a set of trips
  * that call at the same platforms in the same order and never overtake each
  * other, so the first catchable trip at any stop is found by binary search.
  *
- * Times are seconds after midnight of `date`, negative before it. The
- * previous service day's trips are included if they run after 22:00, shifted
- * back a day, which covers its after-24:00 runs and sampling windows that
- * start the evening before.
+ * Times are seconds after midnight of that date, negative before it. The
+ * previous service day's trips are included if they run after 16:00, shifted
+ * back a day, which covers its after-24:00 runs and journeys that start the
+ * evening before.
  */
 export interface Timetable {
-  date: IsoDate;
   platformIds: string[];
   platformIndex: Map<string, number>;
   patterns: Pattern[];
@@ -76,6 +80,7 @@ export function buildTimetable(feed: Feed, net: Network, date: IsoDate): Timetab
   };
   feed.trips.forEach((trip, t) => {
     const line = net.routeLine.get(trip.routeId) ?? trip.routeId;
+    if (!line) return;
     if (today.has(trip.serviceId)) add(t, line, trip.headsign, 0);
     if (yesterday.has(trip.serviceId)) add(t, line, trip.headsign, -DAY);
   });
@@ -114,7 +119,7 @@ export function buildTimetable(feed: Feed, net: Network, date: IsoDate): Timetab
 
   const stopPatterns: { pattern: number; index: number }[][] = platformIds.map(() => []);
   patterns.forEach((p, pi) => p.stops.forEach((s, index) => stopPatterns[s]!.push({ pattern: pi, index })));
-  return { date, platformIds, platformIndex, patterns, stopPatterns };
+  return { platformIds, platformIndex, patterns, stopPatterns };
 }
 
 /** First trip of `p` leaving position `i` at or after `time`, or `p.tripIds.length`. */

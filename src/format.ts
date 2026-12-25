@@ -1,3 +1,4 @@
+import { addDays } from "./calendar.ts";
 import { formatClock, type RouteLeg, type RouteOption, type TypicalJourney } from "./journey.ts";
 
 const min = (sec: number) => Math.round(sec / 60);
@@ -34,7 +35,7 @@ export function format(j: TypicalJourney, opts: FormatOptions = {}): string {
   if (by) {
     const target = by.by - by.earlySec;
     const early = by.earlySec ? ` (${min(by.earlySec)} min early)` : "";
-    out.push(`${st.bold(`Leave by ${clockOn(j.date, by.leaveBy)}`)}  ${st.dim(`to be there by ${formatClock(target)}${early} nine times in ten`)}`);
+    out.push(`${st.bold(`Leave by ${clockOn(j.date, by.leaveBy)}`)}  ${st.dim(`to be there by ${clockOn(j.date, target)}${early} nine times in ten`)}`);
     // At the edge of service the leave-by time follows the timetabled run, so its time is the one to show.
     const e = j.timetableEstimate;
     const edge = by.fromTimetable && e;
@@ -49,7 +50,7 @@ export function format(j: TypicalJourney, opts: FormatOptions = {}): string {
   const e = j.timetableEstimate;
   if (e) {
     const run = by ? "Latest timetabled run: leave the entrance at" : "Leave the entrance at";
-    out.push(st.dim(`${run} ${formatClock(e.leaveAt)}, out at street level about ${formatClock(e.arriveAt)}`), "");
+    out.push(st.dim(`${run} ${clockOn(j.date, e.leaveAt)}, out at street level about ${formatClock(e.arriveAt)}`), "");
   }
 
   j.alternatives.forEach((alt, i) => {
@@ -94,12 +95,13 @@ function timeline(j: TypicalJourney, st: Styler): string[] {
     const change =
       before?.kind === "transfer" ? st.dim(before.walkSec === 0 ? "same platform" : `walk ~${Math.max(1, min(before.walkSec))} min`) : "";
     out.push(`  ${clock(times?.[r]?.boardAt)}${st.line(leg.line, "●")} ${station(stations[r]!, change)}`);
-    const stops = `${leg.stops} stop${leg.stops === 1 ? "" : "s"}`;
+    const t = times?.[r];
+    const n = t?.stops ?? leg.stops;
+    const stops = `${n} stop${n === 1 ? "" : "s"}`;
     // With clock times shown, the ride time is the gap between them (clocks drop
     // the seconds), so the two always agree.
-    const t = times?.[r];
     const rideMin = t ? Math.floor(t.alightAt / 60) - Math.floor(t.boardAt / 60) : min(leg.rideSec);
-    out.push(`         ${st.line(leg.line, "┃")}  ${st.badge(leg.line)} ${st.dim(`${direction(leg.towards)} · ${stops} · ${rideMin} min`)}`);
+    out.push(`         ${st.line(leg.line, "┃")}  ${st.badge(leg.line)} ${st.dim(`${direction(t?.towards ?? leg.towards)} · ${stops} · ${rideMin} min`)}`);
   });
   const last = rides.at(-1)!;
   out.push(`  ${clock(times?.at(-1)?.alightAt)}${st.line(last.line, "●")} ${station(stations.at(-1)!)}`);
@@ -115,7 +117,8 @@ function warnings(j: TypicalJourney): string[] {
     out.push(`No train for ${j.samples.total - j.samples.served} of ${j.samples.total} sampled start times; this is near the start or end of service.`);
   }
   if (j.stale) {
-    out.push(`The date is past the last day of LTA's timetable and no newer one is published, so this uses the timetable for ${j.timetableDate}.`);
+    const standIn = j.timetableDate === j.date ? "" : `, so this uses the timetable for ${j.timetableDate}`;
+    out.push(`The date is past the end of the LTA timetable this copy has${standIn}.`);
   }
   return out;
 }
@@ -212,6 +215,13 @@ export function direction(headsign: string): string {
  */
 export function notes(j: TypicalJourney): string[] {
   const out = warnings(j);
+  const e = j.timetableEstimate;
+  // The clock times in the JSON carry no day.
+  const leaving = [j.arriveBy?.leaveBy, j.arriveBy?.leaveTypical, e?.leaveAt, ...j.alternatives.map((a) => a.leaveBy)];
+  if (leaving.some((t) => t !== undefined && t < 0)) out.push(`Times before midnight are on the evening before, ${dayLabel(addDays(j.date, -1))}.`);
+  if (j.arriveBy?.fromTimetable && e) {
+    out.push(`The leave-by time follows the timetabled run, which takes ${min(e.arriveAt - e.leaveAt)} min; \`minutes\` also counts waits for trains that aren't running yet.`);
+  }
   out.push("Walks inside stations are estimated from platform positions and depths, not measured; the range allows for that.");
   out.push("Timetable estimate, not live train positions.");
   return out;
@@ -219,26 +229,20 @@ export function notes(j: TypicalJourney): string[] {
 
 /** A clock time, naming the day when it falls before the service date's midnight (leaving the evening before). */
 function clockOn(date: string, sec: number): string {
-  if (sec >= 0) return formatClock(sec);
-  const before = new Date(`${date}T00:00:00Z`);
-  before.setUTCDate(before.getUTCDate() - 1);
-  return `${formatClock(sec)} ${dayLabel(before.toISOString().slice(0, 10))}`;
+  return sec >= 0 ? formatClock(sec) : `${formatClock(sec)} ${dayLabel(addDays(date, -1))}`;
 }
 
 function closeAlternative(j: TypicalJourney): string | undefined {
   const close = j.alternatives.find((a) => a.durationSec.median - j.durationSec.median <= 120);
   if (!close) return undefined;
-  return `An alternative with ${changesLabel(close.changes)} is within ${Math.max(1, min(close.durationSec.median - j.durationSec.median))} min of the fastest route; either is reasonable.`;
+  const gap = Math.max(1, Math.ceil((close.durationSec.median - j.durationSec.median) / 60));
+  return `An alternative with ${changesLabel(close.changes)} is within ${gap} min of the fastest route; either is reasonable.`;
 }
 
 function dayLabel(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-SG", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).replace(",", "");
 }
 
-/**
- * The answer as plain JSON for agents and the HTTP API: whole minutes and
- * `HH:MM` clock times instead of the library's seconds after midnight.
- */
 function routeJson(route: RouteLeg[]) {
   return route.map((leg) =>
     leg.kind === "ride"
@@ -247,8 +251,17 @@ function routeJson(route: RouteLeg[]) {
   );
 }
 
-const minutes = (d: RouteOption["durationSec"]) => ({ median: min(d.median), p10: min(d.p10), p90: min(d.p90) });
+const optionJson = (o: RouteOption) => ({
+  minutes: { median: min(o.durationSec.median), p10: min(o.durationSec.p10), p90: min(o.durationSec.p90) },
+  route: routeJson(o.route),
+  changes: o.changes,
+  routeShare: Math.round(o.routeShare * 100) / 100,
+});
 
+/**
+ * The answer as plain JSON for MCP clients and `--json`: whole minutes and
+ * `HH:MM` clock times instead of the library's seconds after midnight.
+ */
 export function toJson(j: TypicalJourney) {
   const e = j.timetableEstimate;
   return {
@@ -256,31 +269,26 @@ export function toJson(j: TypicalJourney) {
     to: j.to,
     date: j.date,
     at: formatClock(j.at),
-    minutes: minutes(j.durationSec),
-    route: routeJson(j.route),
-    changes: j.changes,
-    routeShare: Math.round(j.routeShare * 100) / 100,
+    ...optionJson(j),
     ...(j.arriveBy && {
       arriveBy: {
         by: formatClock(j.arriveBy.by),
         earlyMinutes: min(j.arriveBy.earlySec),
         leaveBy: formatClock(j.arriveBy.leaveBy),
         leaveTypical: formatClock(j.arriveBy.leaveTypical),
+        fromTimetable: j.arriveBy.fromTimetable,
       },
     }),
     alternatives: j.alternatives.map((a) => ({
       ...(a.leaveBy !== undefined && { leaveBy: formatClock(a.leaveBy) }),
-      minutes: minutes(a.durationSec),
-      route: routeJson(a.route),
-      changes: a.changes,
-      routeShare: Math.round(a.routeShare * 100) / 100,
+      ...optionJson(a),
     })),
     timetableEstimate: e
       ? {
           leaveAt: formatClock(e.leaveAt),
           boardAt: formatClock(e.boardAt),
           arriveAt: formatClock(e.arriveAt),
-          ...(e.rides && { rides: e.rides.map((r) => ({ boardAt: formatClock(r.boardAt), alightAt: formatClock(r.alightAt) })) }),
+          ...(e.rides && { rides: e.rides.map((r) => ({ boardAt: formatClock(r.boardAt), alightAt: formatClock(r.alightAt), direction: direction(r.towards), stops: r.stops })) }),
         }
       : null,
     samples: j.samples,

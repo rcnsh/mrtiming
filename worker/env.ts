@@ -25,8 +25,3 @@ export interface R2ObjectBody extends R2Object {
 export interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
-
-export interface ScheduledController {
-  scheduledTime: number;
-  cron: string;
-}

@@ -27,7 +27,7 @@
         "description": "Your LTA DataMall `AccountKey`. It's free: [request one here](https://datamall.lta.gov.sg/content/datamall/en/request-for-api.html)."
       },
       "TIMETABLE": {
-        "description": "Holds LTA's timetable zip, refreshed daily by the Worker's cron."
+        "description": "Holds LTA's timetable zip and the parsed copy the Worker loads, refreshed daily by the Worker's cron."
       }
     }
   },

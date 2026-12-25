@@ -18,7 +18,7 @@ export function plainPareto(tt: Timetable, net: Network, origin: string[], desti
   const transfers = tt.platformIds.map((id) => (net.transfers.get(id) ?? []).map((t) => ({ to: tt.platformIndex.get(t.to)!, sec: t.sec })));
   const access = Int32Array.from(tt.platformIds, (id) => net.platforms.get(id)?.accessSec ?? 0);
   const maxWait = opts.maxWaitSec ?? 1800;
-  const K = (opts.maxRides ?? 5) + 1;
+  const K = 5 + 1;
 
   const arr = new Float64Array(K * n).fill(Infinity);
   const best = new Float64Array(n).fill(Infinity);
@@ -46,7 +46,7 @@ export function plainPareto(tt: Timetable, net: Network, origin: string[], desti
     best[i] = ready;
     kind[i] = ORIGIN;
     marked.add(i);
-    if (dest.has(i)) return [{ start, arrive: start, accessSec: 0, egressSec: 0, legs: [] }];
+    if (dest.has(i)) return [{ arrive: start, accessSec: 0, egressSec: 0, legs: [] }];
   }
 
   let bestTarget = Infinity;
@@ -179,7 +179,6 @@ export function plainPareto(tt: Timetable, net: Network, origin: string[], desti
     const legs = unwind(round, stop);
     const first = legs.find((l) => l.kind === "ride")!;
     return {
-      start,
       arrive: arr[round * n + stop]! + access[stop]!,
       accessSec: access[tt.platformIndex.get(first.fromPlatform)!]!,
       egressSec: access[stop]!,

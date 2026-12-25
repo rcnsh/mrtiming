@@ -7,18 +7,14 @@ import { parseCsv } from "../gtfs/csv.ts";
 import { parseFeedZip, type Feed } from "../gtfs/feed.ts";
 import { packFeed, unpackFeed } from "../gtfs/packed.ts";
 import { unzip } from "../gtfs/zip.ts";
-import { ServiceDay } from "../journey.ts";
+import { cachedDay, type ServiceDay } from "../journey.ts";
 import { buildNetwork, type Network } from "../network.ts";
-import type { WalkModel } from "../walks.ts";
 
 export interface FeedStoreOptions {
   /** Where the timetable zip lives. */
   dataDir?: string;
   /** DataMall key; without it the store only reads an existing zip. */
   accountKey?: string | undefined;
-  /** Re-download when the zip is older than this. Default one day. */
-  maxAgeMs?: number;
-  walkModel?: WalkModel;
   /** Progress messages. Defaults to stderr, which is safe beside a stdio MCP. */
   log?: (msg: string) => void;
 }
@@ -27,41 +23,45 @@ export function defaultDataDir(): string {
   return process.env.MRTIMING_DATA || join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "mrtiming");
 }
 
+/** Re-download a zip older than this. */
+const MAX_AGE_MS = 86_400_000;
+/** After a failed refresh, wait this long to try again. */
 const RETRY_MS = 3600_000;
 /** A temporary file this old belongs to a run that died, not one still writing. */
 const STALE_TMP_MS = 10 * 60_000;
 
+interface Loaded {
+  feed: Feed;
+  net: Network;
+  mtimeMs: number;
+  /** Service days built from this feed. */
+  days: Map<IsoDate, ServiceDay>;
+}
+
 /**
  * Loads LTA's train timetable from a local zip, downloading it when missing
- * or older than `maxAgeMs`, and keeps the parsed network and recent service
+ * or over a day old, and keeps the parsed network and recent service
  * days in memory for a long-running process such as the MCP server. A failed
  * refresh keeps serving the zip it has.
  *
  * The zip is parsed once: the parsed feed is saved beside it
- * (`timetable.bin`, see `packFeed`) and later runs load that instead, which
- * is most of what a one-question CLI run used to spend. The saved feed names
- * the zip's size and time, so replacing the zip by hand rebuilds it.
+ * (`timetable.bin`, see `packFeed`) and later runs load that. It names the
+ * zip's size and time, so replacing the zip by hand rebuilds it.
  */
 export class FeedStore {
   readonly dataDir: string;
   readonly zipPath: string;
-  /** The parsed feed, saved so the zip is parsed once. */
   readonly packedPath: string;
   private readonly accountKey: string | undefined;
-  private readonly maxAgeMs: number;
-  private readonly walkModel: WalkModel | undefined;
   private readonly log: (msg: string) => void;
-  private loaded: Promise<{ feed: Feed; net: Network; mtimeMs: number }> | undefined;
+  private loaded: Promise<Loaded> | undefined;
   private lastRefreshTry = 0;
-  private days = new Map<IsoDate, ServiceDay>();
 
   constructor(opts: FeedStoreOptions = {}) {
     this.dataDir = opts.dataDir ?? defaultDataDir();
     this.zipPath = join(this.dataDir, "gtfs-train.zip");
     this.packedPath = join(this.dataDir, "timetable.bin");
     this.accountKey = opts.accountKey;
-    this.maxAgeMs = opts.maxAgeMs ?? 86_400_000;
-    this.walkModel = opts.walkModel;
     this.log = opts.log ?? ((m) => console.error(m));
   }
 
@@ -93,26 +93,18 @@ export class FeedStore {
   async download(): Promise<{ zip: Uint8Array; feed: Feed }> {
     const fetched = await this.fetchToDisk();
     this.loaded = undefined;
-    this.days.clear();
     return fetched;
   }
 
-  async network(): Promise<{ feed: Feed; net: Network }> {
+  async network(): Promise<Loaded> {
     // Callers already waiting on a load share its result, failure included;
     // only the next call after a failure starts a new load.
     const current = this.loaded && (await this.loaded);
     if (current) {
       if (!this.isOld(current.mtimeMs) || !this.accountKey || Date.now() - this.lastRefreshTry < RETRY_MS) return current;
-      this.lastRefreshTry = Date.now();
-      try {
-        this.log("Timetable is over a day old; refreshing it.");
-        await this.fetchToDisk();
-      } catch (e) {
-        this.log(`Refresh failed, keeping the current timetable: ${(e as Error).message}`);
-        return current;
-      }
-      this.loaded = undefined;
-      this.days.clear();
+      const fetched = await this.refresh(current.mtimeMs);
+      if (!fetched) return current;
+      this.loaded = Promise.resolve(ready(fetched.feed, fetched.mtimeMs));
     }
     if (!this.loaded) {
       const p = this.load();
@@ -126,14 +118,19 @@ export class FeedStore {
 
   /** The routing state for one service date, kept for the few most recent dates. */
   async day(date: IsoDate): Promise<ServiceDay> {
-    const { feed, net } = await this.network();
-    let day = this.days.get(date);
-    if (!day) {
-      day = new ServiceDay(feed, net, date);
-      this.days.set(date, day);
-      if (this.days.size > 3) this.days.delete(this.days.keys().next().value!);
+    return cachedDay(await this.network(), date, 3);
+  }
+
+  /** Replace an old zip, or undefined when that fails: the old one still answers. */
+  private async refresh(mtimeMs: number): Promise<{ feed: Feed; mtimeMs: number } | undefined> {
+    this.lastRefreshTry = Date.now();
+    this.log("Timetable is over a day old; refreshing it.");
+    try {
+      return await this.fetchToDisk();
+    } catch (e) {
+      this.log(`Refresh failed, using the timetable from ${new Date(mtimeMs).toISOString()}: ${(e as Error).message}`);
+      return undefined;
     }
-    return day;
   }
 
   /** Download the zip, parse it to check it, and save both it and the parsed feed. */
@@ -142,17 +139,16 @@ export class FeedStore {
     const zip = await downloadTrainSchedule(this.accountKey);
     const feed = await parseFeedZip(zip); // refuse to replace a good zip with a broken one
     await mkdir(this.dataDir, { recursive: true });
-    await replaceFile(this.zipPath, zip);
-    const { size, mtimeMs } = await stat(this.zipPath);
+    const { size, mtimeMs } = await replaceFile(this.zipPath, zip);
     await this.savePacked(feed, zipTag(size, mtimeMs));
     return { zip, feed, mtimeMs };
   }
 
   private isOld(mtimeMs: number): boolean {
-    return Date.now() - mtimeMs > this.maxAgeMs;
+    return Date.now() - mtimeMs > MAX_AGE_MS;
   }
 
-  private async load(): Promise<{ feed: Feed; net: Network; mtimeMs: number }> {
+  private async load(): Promise<Loaded> {
     let on: { size: number; mtimeMs: number } | undefined;
     try {
       on = await stat(this.zipPath);
@@ -160,20 +156,12 @@ export class FeedStore {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
     let fetched: { feed: Feed; mtimeMs: number } | undefined;
-    if (on && this.isOld(on.mtimeMs) && this.accountKey) {
-      this.lastRefreshTry = Date.now();
-      try {
-        this.log("Timetable is over a day old; refreshing it.");
-        fetched = await this.fetchToDisk();
-      } catch (e) {
-        this.log(`Refresh failed, using the timetable from ${new Date(on.mtimeMs).toISOString()}: ${(e as Error).message}`);
-      }
-    }
+    if (on && this.isOld(on.mtimeMs) && this.accountKey) fetched = await this.refresh(on.mtimeMs);
     if (!on) {
       this.log(`No timetable at ${this.zipPath}; downloading it.`);
       fetched = await this.fetchToDisk();
     }
-    if (fetched) return { feed: fetched.feed, net: buildNetwork(fetched.feed, this.walkModel), mtimeMs: fetched.mtimeMs };
+    if (fetched) return ready(fetched.feed, fetched.mtimeMs);
 
     const tag = zipTag(on!.size, on!.mtimeMs);
     let feed = await this.readPacked(tag);
@@ -181,7 +169,7 @@ export class FeedStore {
       feed = await parseFeedZip(await readFile(this.zipPath));
       await this.savePacked(feed, tag);
     }
-    return { feed, net: buildNetwork(feed, this.walkModel), mtimeMs: on!.mtimeMs };
+    return ready(feed, on!.mtimeMs);
   }
 
   /** The saved parse of the zip `tag` names, or undefined when there's none to trust. */
@@ -204,6 +192,10 @@ export class FeedStore {
   }
 }
 
+function ready(feed: Feed, mtimeMs: number): Loaded {
+  return { feed, net: buildNetwork(feed), mtimeMs, days: new Map() };
+}
+
 /** Identifies a zip on disk without reading it. */
 function zipTag(size: number, mtimeMs: number): string {
   return `${size}:${Math.floor(mtimeMs)}`;
@@ -213,8 +205,10 @@ function zipTag(size: number, mtimeMs: number): string {
  * Write through a temporary name, so a reader never sees half a file. The
  * name has the process id in it because two runs can save at once; a run
  * killed mid-write leaves its file behind, so old ones are cleared first.
+ * Returns the size and time of the file written: read afterwards, they could
+ * be those of another run's file.
  */
-async function replaceFile(path: string, bytes: Uint8Array): Promise<void> {
+async function replaceFile(path: string, bytes: Uint8Array): Promise<{ size: number; mtimeMs: number }> {
   const dir = dirname(path);
   for (const name of await readdir(dir).catch(() => [])) {
     if (!name.startsWith(`${basename(path)}.`) || !name.endsWith(".tmp")) continue;
@@ -225,7 +219,9 @@ async function replaceFile(path: string, bytes: Uint8Array): Promise<void> {
   const tmp = `${path}.${process.pid}.tmp`;
   try {
     await writeFile(tmp, bytes);
+    const written = await stat(tmp);
     await rename(tmp, path);
+    return written;
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;

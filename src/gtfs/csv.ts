@@ -4,8 +4,8 @@
  * quoted fields today, but GTFS allows them.
  */
 export function parseCsv(text: string): Record<string, string>[] {
-  const rows = parseRows(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-  const header = rows.shift();
+  const rows = parseRows(text);
+  const header = rows.shift(); // trimming its names takes off a BOM
   if (!header) return [];
   const out: Record<string, string>[] = [];
   for (const row of rows) {
@@ -18,7 +18,7 @@ export function parseCsv(text: string): Record<string, string>[] {
 }
 
 function parseRows(text: string): string[][] {
-  // Fast path: stop_times.txt is ~22 MB and never quoted.
+  // LTA's files have no quotes, and splitting is several times faster.
   if (!text.includes('"')) return text.split(/\r?\n|\r/).map((line) => line.split(","));
   const rows: string[][] = [];
   let row: string[] = [];

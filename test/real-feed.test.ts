@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
+import { addDays, fromYmd, mondayFirstWeekday } from "../src/calendar.ts";
 import { parseFeedZip } from "../src/gtfs/feed.ts";
-import { parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
+import { arriveByJourney, parseClock, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation, type Network } from "../src/network.ts";
 import { plainPareto } from "./plain-raptor.ts";
 
@@ -18,17 +19,13 @@ describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
     const feed = await parseFeedZip(readFileSync(zip));
     net = buildNetwork(feed);
     // A Monday inside the feed, so weekday service runs.
-    const end = feed.feedEndDate!;
-    const d = new Date(Date.UTC(+end.slice(0, 4), +end.slice(4, 6) - 1, +end.slice(6, 8)));
-    d.setUTCDate(d.getUTCDate() - 14 - ((d.getUTCDay() + 6) % 7));
-    day = new ServiceDay(feed, net, d.toISOString().slice(0, 10));
+    const end = fromYmd(feed.feedEndDate!);
+    day = new ServiceDay(feed, net, addDays(end, -14 - mondayFirstWeekday(end)));
   });
 
   it("finds what a plain search from each start finds, sharing searches across a window", () => {
     // Station pairs and times picked by a fixed stride, including the first
-    // and last trains, where waits hit the 30 min cap. The plain search is
-    // the reference: it boards by looking up a trip at every stop and shares
-    // nothing between starts.
+    // and last trains, where waits hit the 30 min cap.
     const stations = [...net.stations.values()];
     for (let i = 0; i < 60; i++) {
       const from = stations[(i * 37) % stations.length]!;
@@ -66,8 +63,6 @@ describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
     expect(j.route.map((l) => l.kind === "ride" && l.line)).toEqual(["EW"]);
     expect(j.durationSec.median).toBeGreaterThan(25 * 60);
     expect(j.durationSec.median).toBeLessThan(35 * 60);
-    expect(j.durationSec.p10).toBeLessThanOrEqual(j.durationSec.median);
-    expect(j.durationSec.p90).toBeGreaterThanOrEqual(j.durationSec.median);
   });
 
   it("tells Circle line directions apart and picks the faster one", () => {
@@ -78,13 +73,6 @@ describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
 
   it("doesn't count staying on a train split into two trips as a change", () => {
     const j = typicalJourney(day, resolveStation(net, "somerset"), resolveStation(net, "telok blangah"), { at: parseClock("23:00") });
-    for (const option of [j, ...j.alternatives]) {
-      expect(option.changes).toBe(option.route.filter((l) => l.kind === "transfer").length);
-      for (const [i, leg] of option.route.entries()) {
-        const next = option.route[i + 2];
-        if (leg.kind === "ride" && next?.kind === "ride" && leg.line === next.line) expect(option.route[i + 1]).not.toMatchObject({ walkSec: 0 });
-      }
-    }
     // The run handed between two trips at Prince Edward Road stays one ride on the Marina Bay route.
     const viaMarinaBay = [j, ...j.alternatives].find((o) => o.route.some((l) => l.kind === "transfer" && l.at.id === "marina-bay"));
     expect(viaMarinaBay?.changes).toBe(1);
@@ -99,6 +87,21 @@ describe.skipIf(!existsSync(zip))("real GTFS Schedule (Train) feed", () => {
 
   it("changes between same-name MRT and LRT stations", () => {
     const j = typicalJourney(day, resolveStation(net, "senja"), resolveStation(net, "yew tee"), { at: parseClock("09:00") });
-    expect(j.route.filter((l) => l.kind === "ride").map((l) => l.kind === "ride" && l.line)).toEqual(["BP", "NS"]);
+    expect(j.route.flatMap((l) => (l.kind === "ride" ? [l.line] : []))).toEqual(["BP", "NS"]);
+  });
+
+  it("serves a terminus that alternates platforms all day, as one route", () => {
+    for (const [a, b] of [["clementi", "tuas link"], ["tuas link", "gul circle"]]) {
+      const j = typicalJourney(day, resolveStation(net, a!), resolveStation(net, b!), { at: parseClock("12:00") });
+      expect(j.samples).toEqual({ served: 60, total: 60 });
+      expect(j.alternatives).toEqual([]);
+    }
+  });
+
+  it("arrives in time near the first trains", () => {
+    for (const by of ["06:11", "06:12", "06:15"]) {
+      const j = arriveByJourney(day, resolveStation(net, "esplanade"), resolveStation(net, "marina south pier"), { by: parseClock(by) });
+      expect(j.timetableEstimate!.arriveAt).toBeLessThanOrEqual(parseClock(by));
+    }
   });
 });

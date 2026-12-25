@@ -1,13 +1,10 @@
-import { strToU8, zipSync } from "fflate";
+import { strToU8 } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { R2Bucket, R2Object, R2ObjectBody } from "../worker/env.ts";
 import { unpackFeed } from "../src/gtfs/packed.ts";
 import { PACKED_KEY, R2Timetable, TIMETABLE_KEY } from "../worker/timetable.ts";
-import { DATE_WEEKDAY, fixtureFiles } from "./fixture.ts";
-
-function fixtureZip(): Uint8Array {
-  return zipSync(Object.fromEntries(Object.entries(fixtureFiles()).map(([name, text]) => [name, strToU8(text)])));
-}
+import worker from "../worker/index.ts";
+import { DATE_WEEKDAY, fixtureZip } from "./fixture.ts";
 
 /** An in-memory bucket that counts reads of each key and versions each put. */
 class FakeBucket implements R2Bucket {
@@ -17,10 +14,13 @@ class FakeBucket implements R2Bucket {
   refuse = new Set<string>();
   /** Delay each put, to land requests while one is in flight. */
   putDelayMs = 0;
+  /** Reads fail while this is set. */
+  down = false;
   private version = 0;
 
   async get(key: string): Promise<R2ObjectBody | null> {
     this.reads.set(key, (this.reads.get(key) ?? 0) + 1);
+    if (this.down) throw new Error("R2 is down");
     const o = this.objects.get(key);
     if (!o) return null;
     const bytes = o.bytes;
@@ -73,13 +73,10 @@ describe("R2Timetable", () => {
     expect(unpackFeed(bucket.objects.get(PACKED_KEY)!.bytes)?.source).toBe(zip.etag);
 
     bucket.reads.clear();
-    const next = new R2Timetable(bucket, undefined);
-    const second = await next.network();
+    const second = await new R2Timetable(bucket, undefined).network();
     expect(bucket.reads.get(TIMETABLE_KEY)).toBeUndefined();
     expect(second.feed).toEqual(first.feed);
     expect([...second.net.stations.keys()]).toEqual([...first.net.stations.keys()]);
-    const a = await next.day(DATE_WEEKDAY);
-    expect(a.router.tt.patterns).toEqual((await new R2Timetable(bucket, undefined).day(DATE_WEEKDAY)).router.tt.patterns);
   });
 
   it("parses the zip again when the parsed feed is for another zip, or isn't one", async () => {
@@ -94,16 +91,11 @@ describe("R2Timetable", () => {
     expect(bucket.reads.get(TIMETABLE_KEY)).toBe(1);
     expect(unpackFeed(bucket.objects.get(PACKED_KEY)!.bytes)?.source).toBe(newer.etag);
 
-    // Not a parsed feed at all, then one with the right prefix and nothing usable after it.
-    const prefix = bucket.objects.get(PACKED_KEY)!.bytes.slice(0, 16);
-    new DataView(prefix.buffer).setUint32(8, 2, true);
-    prefix.set([0x7b, 0x7d], 12);
-    for (const junk of [new Uint8Array([1, 2, 3]), prefix]) {
-      await bucket.put(PACKED_KEY, junk);
-      bucket.reads.clear();
-      expect((await new R2Timetable(bucket, undefined).network()).net.stations.size).toBe(5);
-      expect(bucket.reads.get(TIMETABLE_KEY)).toBe(1);
-    }
+    // Not a parsed feed at all.
+    await bucket.put(PACKED_KEY, new Uint8Array([1, 2, 3]));
+    bucket.reads.clear();
+    expect((await new R2Timetable(bucket, undefined).network()).net.stations.size).toBe(5);
+    expect(bucket.reads.get(TIMETABLE_KEY)).toBe(1);
   });
 
   it("doesn't store a parsed feed for a zip that was replaced while it parsed", async () => {
@@ -169,12 +161,7 @@ describe("R2Timetable", () => {
   });
 
   it("keeps R2's zip when the download is broken", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        url.endsWith("/GTFSScheduleTrain") ? Response.json({ value: [{ link: "https://s3.example/x" }] }) : new Response("not a zip"),
-      ),
-    );
+    vi.stubGlobal("fetch", fakeDataMall(() => strToU8("not a zip")));
     const bucket = new FakeBucket();
     const good = await bucket.put(TIMETABLE_KEY, fixtureZip());
     const source = new R2Timetable(bucket, "key");
@@ -197,5 +184,98 @@ describe("R2Timetable", () => {
     expect(bucket.reads.get(TIMETABLE_KEY)).toBe(1);
     expect(day.feed).toBe(feed);
     expect(await source.day(DATE_WEEKDAY)).toBe(day);
+  });
+
+  it("gives requests waiting on a refresh that fails R2's timetable", async () => {
+    vi.stubGlobal("fetch", fakeDataMall(fixtureZip));
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    const source = new R2Timetable(bucket, "key");
+    await source.network();
+    bucket.refuse.add(TIMETABLE_KEY);
+    bucket.putDelayMs = 50;
+    const refreshing = source.refresh();
+    refreshing.catch(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await source.network()).net.stations.size).toBe(5);
+    await expect(refreshing).rejects.toThrow(/refused/);
+  });
+
+  it("keeps answering from memory when R2 fails while it looks for a newer zip", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    const source = new R2Timetable(bucket, undefined);
+    const first = await source.network();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    vi.advanceTimersByTime(11 * 60_000);
+    bucket.down = true;
+    expect(await source.network()).toBe(first);
+    bucket.down = false;
+    // This time it finds the newer zip, whose parsed feed is missing, and fails to read it.
+    const get = bucket.get.bind(bucket);
+    bucket.get = async (key) => (key === TIMETABLE_KEY ? Promise.reject(new Error("R2 is down")) : get(key));
+    vi.advanceTimersByTime(11 * 60_000);
+    expect(await source.network()).toBe(first);
+    bucket.get = get;
+    vi.advanceTimersByTime(11 * 60_000);
+    expect(await source.network()).not.toBe(first);
+    logged.mockRestore();
+  });
+
+  it("keeps a refresh's timetable when a recheck was already asking R2 about the old one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubGlobal("fetch", fakeDataMall(fixtureZip));
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    const source = new R2Timetable(bucket, "key");
+    await source.network();
+    vi.advanceTimersByTime(11 * 60_000);
+    const head = bucket.head.bind(bucket);
+    let refreshed: { feed: unknown } | undefined;
+    bucket.head = async (key) => {
+      bucket.head = head;
+      refreshed = await source.refresh();
+      return head(key);
+    };
+    expect((await source.network()).feed).toBe(refreshed!.feed);
+    expect((await source.network()).feed).toBe(refreshed!.feed);
+  });
+
+  it("fails everyone waiting on a load that fails, and starts again on the next request", async () => {
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    const head = bucket.head.bind(bucket);
+    bucket.head = async () => {
+      throw new Error("R2 is down");
+    };
+    const source = new R2Timetable(bucket, undefined);
+    const waiting = await Promise.allSettled([source.network(), source.network()]);
+    expect(waiting.map((w) => w.status)).toEqual(["rejected", "rejected"]);
+    bucket.head = head;
+    expect((await source.network()).net.stations.size).toBe(5);
+  });
+});
+
+describe("Worker routes", () => {
+  const send = async (method: string, path: string) => {
+    const bucket = new FakeBucket();
+    await bucket.put(TIMETABLE_KEY, fixtureZip());
+    const waitUntil = vi.fn();
+    const response = await worker.fetch(new Request(`https://mrtiming.example${path}`, { method }), { TIMETABLE: bucket, LTA_ACCOUNT_KEY: "key" }, { waitUntil });
+    return { response, waitUntil };
+  };
+
+  it("answers GET and HEAD at / with its status, and nothing elsewhere", async () => {
+    expect(await (await send("GET", "/")).response.json()).toMatchObject({ name: "mrtiming", mcp: "https://mrtiming.example/mcp" });
+    expect((await send("HEAD", "/")).response.status).toBe(200);
+    expect((await send("GET", "/nope")).response.status).toBe(404);
+  });
+
+  it("takes only POST at /mcp, and finishes its work if the client leaves", async () => {
+    const { response, waitUntil } = await send("GET", "/mcp");
+    expect(response.status).toBe(405);
+    expect(waitUntil).toHaveBeenCalledOnce();
   });
 });

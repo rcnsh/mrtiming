@@ -1,3 +1,4 @@
+import { strToU8, zipSync } from "fflate";
 import { parseFeed, type Feed } from "../src/gtfs/feed.ts";
 import { defaultWalkModel, type WalkModel } from "../src/walks.ts";
 
@@ -104,4 +105,33 @@ export function fixtureFiles(): Record<string, string> {
 
 export function fixtureFeed(): Feed {
   return parseFeed(fixtureFiles());
+}
+
+export const toBytes = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([name, text]) => [name, strToU8(text)]));
+
+export function fixtureZip(files = fixtureFiles()): Uint8Array {
+  return zipSync(toBytes(files));
+}
+
+/**
+ * A feed for one case: stations by code and name, and daily trips as
+ * `[platform, "H:MM"]` calls. Platforms are `<code>_<letter>`; every station
+ * is at one spot.
+ */
+export function tinyFeed(stations: Record<string, string>, trips: { id: string; line: string; to: string; calls: [string, string][] }[]): Feed {
+  const platforms = [...new Set(trips.flatMap((t) => t.calls.map(([p]) => p)))];
+  return parseFeed({
+    "stops.txt": [
+      "stop_id,stop_code,stop_name,stop_lat,stop_lon,location_type,platform_code,parent_station",
+      ...Object.entries(stations).map(([code, name]) => `${code},${code},${name},1.3,103.8,1,,`),
+      ...platforms.map((p) => `${p},${p.split("_")[0]},${stations[p.split("_")[0]!]},1.3,103.8,0,${p.split("_")[1]},${p.split("_")[0]}`),
+    ].join("\n"),
+    "routes.txt": ["route_id,route_short_name", ...new Set(trips.map((t) => `${t.line},${t.line}`))].join("\n"),
+    "trips.txt": ["route_id,service_id,trip_id,trip_headsign", ...trips.map((t) => `${t.line},D,${t.id},${t.to}`)].join("\n"),
+    "stop_times.txt": [
+      "trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+      ...trips.flatMap((t) => t.calls.map(([p, at], i) => `${t.id},${at}:00,${at}:00,${p},${i + 1}`)),
+    ].join("\n"),
+    "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nD,1,1,1,1,1,1,1,20260101,20261231\n",
+  });
 }

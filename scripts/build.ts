@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { build } from "esbuild";
+import { build, type Metafile } from "esbuild";
 
 rmSync("dist", { recursive: true, force: true });
 
@@ -13,17 +13,10 @@ const common = {
   platform: "node",
   format: "esm",
   target: "node22",
-  legalComments: "none",
-  logLevel: "warning",
 } as const;
 
-await build({
-  ...common,
-  entryPoints: { cli: "src/cli.ts" },
-  outdir: "dist",
-  // Some bundled dependencies are CommonJS and call require().
-  banner: { js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);' },
-});
+const { metafile } = await build({ ...common, entryPoints: { cli: "src/cli.ts" }, outdir: "dist", metafile: true });
+writeFileSync("dist/THIRD_PARTY_NOTICES.txt", notices(metafile));
 await build({ ...common, entryPoints: { index: "src/index.ts" }, outdir: "dist" });
 
 execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "-p", "tsconfig.build.json"], { stdio: "inherit" });
@@ -36,3 +29,18 @@ const fix = (dir: string) => {
   }
 };
 fix("dist/types");
+
+/** The licence of every package bundled in: they all ask for it to travel with the code. */
+function notices(meta: Metafile): string {
+  const bundled = Object.values(meta.outputs).flatMap((o) => Object.entries(o.inputs).filter(([, i]) => i.bytesInOutput > 0).map(([path]) => path));
+  const packages = new Set(bundled.flatMap((path) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(path) ?? []));
+  return [...packages]
+    .map((dir) => {
+      const { name, version } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string; version: string };
+      const file = readdirSync(dir).find((f) => /^licen[cs]e/i.test(f));
+      if (!file) throw new Error(`${name} is bundled but has no licence file`);
+      return `${name} ${version}\n\n${readFileSync(join(dir, file), "utf8").trim()}\n`;
+    })
+    .sort()
+    .join(`\n${"-".repeat(72)}\n\n`);
+}

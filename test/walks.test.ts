@@ -6,16 +6,25 @@ const at = (dLat: number, level: number, parent = "P") => ({ lat: 1.3 + dLat, lo
 
 describe("platformLevel", () => {
   it("puts town-centre NS/EW underground and the rest elevated", () => {
-    expect(platformLevel("NS24", "NS")).toBe(-15);
-    expect(platformLevel("NS9", "NS")).toBe(10);
-    expect(platformLevel("EW12", "EW")).toBe(-15);
-    expect(platformLevel("EW2", "EW")).toBe(10);
+    expect(platformLevel("NS17", "NS")).toBe(10);
+    expect(platformLevel("NS18", "NS")).toBe(-15);
+    expect(platformLevel("NS28", "NS")).toBe(-15);
+    expect(platformLevel("EW10", "EW")).toBe(10);
+    expect(platformLevel("EW11", "EW")).toBe(-15);
+    expect(platformLevel("EW17", "EW")).toBe(-15);
+    expect(platformLevel("EW18", "EW")).toBe(10);
     expect(platformLevel("CG2", "CG")).toBe(-10);
     expect(platformLevel("CG", "CG")).toBe(10);
     expect(platformLevel("DT1", "DT")).toBe(-25);
-    expect(platformLevel("DT14", "DT")).toBe(-25);
     expect(platformLevel("TE17", "TE")).toBe(-30);
     expect(platformLevel("STC", "SK")).toBe(10);
+  });
+});
+
+describe("distanceM", () => {
+  it("measures east to west as well as north to south", () => {
+    expect(distanceM({ lat: 1.3, lon: 103.8 }, { lat: 1.3009, lon: 103.8 })).toBeCloseTo(100.08, 1);
+    expect(distanceM({ lat: 1.3, lon: 103.8 }, { lat: 1.3, lon: 103.8009 })).toBeCloseTo(100.05, 1);
   });
 });
 
@@ -25,7 +34,7 @@ describe("transferWalkSec", () => {
   });
 
   it("adds distance and the climb through a shared concourse", () => {
-    const d = distanceM(at(0, -25), at(0.0009, -25));
+    const d = 100.08;
     // Both underground: up 17 m to the concourse at -8 and down 17 m again.
     expect(transferWalkSec(at(0, -25), at(0.0009, -25), m)).toBe(
       Math.round(m.changeOverheadSec + (d * m.detour) / m.speedMps + 34 * m.verticalSecPerMetre),
@@ -46,7 +55,7 @@ describe("accessWalkSec", () => {
     const p = at(0, -15);
     const near = { lat: 1.3 + 0.00045, lon: 103.8 };
     const far = { lat: 1.3 + 0.0027, lon: 103.8 };
-    const d = distanceM(p, near);
+    const d = 50.04;
     expect(accessWalkSec(p, [far, near], m)).toBe(Math.round(m.accessOverheadSec + (d * m.detour) / m.speedMps + 15 * m.verticalSecPerMetre));
     expect(accessWalkSec(at(0, 0), [], m)).toBe(m.accessOverheadSec);
   });

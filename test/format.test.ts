@@ -25,22 +25,19 @@ describe("format", () => {
     const text = format(journey("xen", "vale", "08:00"));
     const lines = text.split("\n");
     expect(lines[0]).toMatch(/^Xen → Vale +Mon 7 Dec · 08:00$/);
-    expect(lines[2]).toMatch(/^\d+ min  (usually \d+–\d+ · )?2 changes$/);
-    const j = journey("xen", "vale", "08:00");
-    const rides = j.timetableEstimate!.rides!;
-    const clock = (s: number) => `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}`;
-    expect(text).toContain(`  ${clock(rides[0]!.boardAt)}  ● Xen AA1\n`);
-    expect(text).toMatch(new RegExp(`  ${clock(rides[1]!.boardAt)}  ● Yew AA2 → BB1 +walk ~2 min\n`));
-    expect(text).toMatch(/┃   BB  towards \S.* · 1 stop · \d+ min/);
-    expect(text).toContain(`  ${clock(rides[2]!.alightAt)}  ● Vale LR2\n`);
-    expect(text).toMatch(/Leave the entrance at \d\d:\d\d, out at street level about \d\d:\d\d/);
+    expect(lines[2]).toBe("20 min  usually 16–23 · 2 changes");
+    expect(text).toContain("  08:00  ● Xen AA1\n");
+    expect(text).toMatch(/ {2}08:04 {2}● Yew AA2 → BB1 +walk ~2 min\n/);
+    expect(text).toContain("BB  towards Wex · 1 stop · 3 min");
+    expect(text).toContain("  08:14  ● Vale LR2\n");
+    expect(text).toContain("Leave the entrance at 08:00, out at street level about 08:14");
     expect(text.split("\n").at(-1)).toBe("Walk times are estimates · timetable, not live trains");
   });
 
   it("shows alternatives on one line each", () => {
     const j = journey("xen", "wex", "08:00");
     expect(j.alternatives.length).toBeGreaterThan(0);
-    expect(format(j)).toMatch(/^Also  \d+ min \(\d+–\d+\) · (no changes|1 change|\d changes)  /m);
+    expect(format(j)).toMatch(/^Also  14 min \(10–18\) · no changes  /m);
   });
 
   it("stays plain unless asked for colour, then uses the feed's line colours", () => {
@@ -58,15 +55,31 @@ describe("format", () => {
 
   it("keeps the close-alternative caveat in the text, for clients that show only the text", () => {
     const j = journey("xen", "wex", "08:00");
-    const text = format({ ...j, alternatives: [{ ...j.alternatives[0]!, durationSec: { ...j.durationSec, median: j.durationSec.median + 60 } }] });
-    expect(text).toContain("is within 1 min of the fastest route; either is reasonable.");
+    for (const [gap, says] of [[60, 1], [82, 2]] as const) {
+      const text = format({ ...j, alternatives: [{ ...j.alternatives[0]!, durationSec: { ...j.durationSec, median: j.durationSec.median + gap } }] });
+      expect(text).toContain(`is within ${says} min of the fastest route; either is reasonable.`);
+    }
   });
 
   it("says when start times went unserved", () => {
     // Past the last AA trip, only some of the window has a train.
     const j = journey("xen", "zed", "23:59");
     expect(j.samples.served).toBeLessThan(j.samples.total);
-    expect(format(j)).toMatch(/No train for \d+ of \d+ sampled start times/);
+    expect(format(j)).toContain("No train for 7 of 60 sampled start times");
+  });
+
+  it("says a date is past this copy of the timetable, and what stands in for it only when something does", () => {
+    const j = { ...journey("xen", "zed", "08:00"), stale: true };
+    expect(format(j)).toContain("The date is past the end of the LTA timetable this copy has.");
+    expect(format({ ...j, timetableDate: "2026-11-30" })).toContain("this copy has, so this uses the timetable for 2026-11-30.");
+  });
+
+  it("names the train shown, where it's bound somewhere else than the typical one", () => {
+    const j = journey("xen", "yew", "08:00");
+    const e = j.timetableEstimate!;
+    const turned = { ...j, timetableEstimate: { ...e, rides: [{ ...e.rides![0]!, towards: "Yew" }] } };
+    expect(format(turned)).toContain("AA  towards Yew · ");
+    expect(toJson(turned).timetableEstimate!.rides![0]!.direction).toBe("towards Yew");
   });
 });
 
@@ -74,11 +87,30 @@ describe("format for arrive-by", () => {
   it("leads with when to leave and the latest timetabled run", () => {
     const j = arriveByJourney(day, resolveStation(net, "xen"), resolveStation(net, "wex"), { by: parseClock("08:30"), earlySec: 300 });
     const text = format(j);
-    expect(text).toMatch(/^Xen → Wex +Mon 7 Dec · by 08:30\n\nLeave by \d\d:\d\d  to be there by 08:25 \(5 min early\) nine times in ten\n/);
-    expect(text).toMatch(/\n\d+ min, usually \d+–\d+ · 1 change · cutting it fine: leave \d\d:\d\d\n/);
+    expect(text).toMatch(/^Xen → Wex +Mon 7 Dec · by 08:30\n\nLeave by 08:12  to be there by 08:25 \(5 min early\) nine times in ten\n/);
+    expect(text).toContain("\n11 min, usually 8–13 · 1 change · cutting it fine: leave 08:14\n");
     expect(text).toMatch(/Latest timetabled run: leave the entrance at \d\d:\d\d, out at street level about 08:2[0-5]/);
-    expect(text).toMatch(/^Also  leave by \d\d:\d\d, \d+ min/m);
-    expect(toJson(j)).toMatchObject({ arriveBy: { by: "08:30", earlyMinutes: 5 }, alternatives: [{ leaveBy: expect.stringMatching(/^\d\d:\d\d$/) }] });
+    expect(text).toMatch(/^Also  leave by 08:07, 14 min/m);
+    expect(toJson(j)).toMatchObject({
+      arriveBy: { by: "08:30", earlyMinutes: 5, leaveBy: "08:12", leaveTypical: "08:14", fromTimetable: false },
+      alternatives: [{ leaveBy: "08:07" }],
+    });
+  });
+
+  it("names the day in text and JSON when leaving the evening before", () => {
+    const next = new ServiceDay(feed, net, "2026-12-08");
+    // The 23:55 is out at 23:59; the target is a minute after midnight.
+    const j = arriveByJourney(next, resolveStation(net, "xen"), resolveStation(net, "zed"), { by: parseClock("00:01") });
+    expect(format(j)).toMatch(/Leave by 23:5\d Mon 7 Dec/);
+    expect(format(j)).toContain("leave the entrance at 23:55 Mon 7 Dec,");
+    expect(toJson(j).notes).toContain("Times before midnight are on the evening before, Mon 7 Dec.");
+    expect(toJson(journey("xen", "zed", "08:00")).notes.join()).not.toContain("evening before");
+  });
+
+  it("explains in JSON when leave-by follows the timetable rather than the spread", () => {
+    const j = arriveByJourney(day, resolveStation(net, "xen"), resolveStation(net, "yew"), { by: parseClock("07:10") });
+    expect(toJson(j).arriveBy!.fromTimetable).toBe(true);
+    expect(toJson(j).notes.join()).toContain("The leave-by time follows the timetabled run, which takes 2 min;");
   });
 });
 
@@ -88,7 +120,7 @@ describe("toJson", () => {
       leaveAt: "08:00",
       boardAt: "08:00",
       arriveAt: "08:02",
-      rides: [{ boardAt: "08:00", alightAt: "08:02" }],
+      rides: [{ boardAt: "08:00", alightAt: "08:02", direction: "towards Zed", stops: 1 }],
     });
   });
 });

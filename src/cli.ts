@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import type { WriteStream } from "node:tty";
+import { sep } from "node:path";
 import { parseArgs } from "node:util";
+import { fromYmd } from "./calendar.ts";
 import {
   format,
   type ColorLevel,
@@ -16,7 +17,7 @@ import {
   arriveByJourney,
 } from "./index.ts";
 import type { Network, Station } from "./network.ts";
-import { configPath, resolveAccountKey, saveAccountKey } from "./node/config.ts";
+import { configPath, resolveAccountKey, saveAccountKey, type KeySource } from "./node/config.ts";
 import { askSecret, choose, confirm, interactive } from "./node/prompt.ts";
 import { FeedStore } from "./node/store.ts";
 
@@ -36,7 +37,7 @@ Options for time:
   --at HH:MM          leave at this time of day (default: now in Singapore)
   --by HH:MM          arrive by this time instead: says when to leave
   --early MIN         with --by, extra minutes wanted at the destination (default 0)
-  --date YYYY-MM-DD   service date (default: today in Singapore)
+  --date YYYY-MM-DD   calendar date (default: today in Singapore)
   --json              print the answer as JSON
 
 Stations are codes (EW23) or names ("clementi").
@@ -67,6 +68,9 @@ async function main(argv: string[]): Promise<number | "serving"> {
     return 0;
   }
 
+  // Before the saved key is read, so it can replace a config file that's broken.
+  if (cmd === "setup") return setup();
+
   const key = await resolveAccountKey();
   const store = new FeedStore({ accountKey: key?.key });
 
@@ -84,8 +88,6 @@ async function main(argv: string[]): Promise<number | "serving"> {
     return "serving";
   }
 
-  if (cmd === "setup") return setup();
-
   if (cmd === "fetch") {
     const { zip, feed } = await store.download();
     console.log(`Saved ${tilde(store.zipPath)} (${(zip.length / 1e6).toFixed(1)} MB), data to ${isoDate(feed.feedEndDate)}`);
@@ -94,18 +96,18 @@ async function main(argv: string[]): Promise<number | "serving"> {
 
   if (cmd === "time") {
     if (rest.length !== 2) return usageError();
-    const { net } = await store.network();
-    const from = await pickStation(net, rest[0]!);
-    const to = await pickStation(net, rest[1]!);
-    const day = await store.day(values.date ?? singaporeToday());
-    if (values.at && values.by) throw new Error("give --at or --by, not both");
-    if (values.early !== undefined && !values.by) throw new Error("--early only goes with --by");
+    const now = new Date();
+    const day = await store.day(values.date ?? singaporeToday(now));
+    const from = await pickStation(day.net, rest[0]!);
+    const to = await pickStation(day.net, rest[1]!);
+    if (values.at !== undefined && values.by !== undefined) throw new Error("give --at or --by, not both");
+    if (values.early !== undefined && values.by === undefined) throw new Error("--early only goes with --by");
     const earlyMin = Number(values.early ?? 0);
     if (!Number.isFinite(earlyMin) || earlyMin < 0 || earlyMin > 120) throw new Error(`--early takes minutes from 0 to 120, got ${JSON.stringify(values.early)}`);
-    const answer = values.by
+    const answer = values.by !== undefined
       ? arriveByJourney(day, from, to, { by: parseClock(values.by), earlySec: Math.round(earlyMin * 60) })
-      : typicalJourney(day, from, to, { at: parseClock(values.at ?? singaporeClock()) });
-    console.log(values.json ? JSON.stringify(toJson(answer), null, 2) : format(answer, { color: colorLevel(), lines: net.lines }));
+      : typicalJourney(day, from, to, { at: parseClock(values.at ?? singaporeClock(now)) });
+    console.log(values.json ? JSON.stringify(toJson(answer), null, 2) : format(answer, { color: colorLevel(), lines: day.net.lines }));
     return 0;
   }
 
@@ -125,13 +127,14 @@ async function main(argv: string[]): Promise<number | "serving"> {
  * terminal says so. `FORCE_COLOR` (1 to 3) forces it, for `| less -R`.
  */
 function colorLevel(): ColorLevel {
+  if (process.env.NO_COLOR) return "none";
   const force = process.env.FORCE_COLOR;
-  if (force !== undefined && !process.env.NO_COLOR) {
+  if (force !== undefined) {
     if (force === "0" || force === "false") return "none";
     return force === "3" ? "truecolor" : "basic";
   }
-  const out = process.stdout as Partial<WriteStream>;
-  if (!out.isTTY || !out.hasColors?.()) return "none";
+  const out = process.stdout;
+  if (!out.isTTY || !out.hasColors()) return "none";
   return out.hasColors(2 ** 24) ? "truecolor" : "basic";
 }
 
@@ -141,7 +144,7 @@ function usageError(): number {
 }
 
 /** What plain `mrtiming` prints: whether it's ready to answer, then how to use it. */
-async function status(store: FeedStore, keySource: "env" | "config" | undefined): Promise<number> {
+async function status(store: FeedStore, keySource: KeySource | undefined): Promise<number> {
   const info = await store.info();
   const keyLine =
     keySource === "env" ? "found (LTA_ACCOUNT_KEY)" : keySource === "config" ? `found (${tilde(configPath())})` : "not set";
@@ -177,7 +180,7 @@ async function setup(): Promise<number> {
   }
   process.stdout.write("Checking it by downloading the timetable... ");
   try {
-    const { feed } = await new FeedStore({ accountKey: key, log: () => {} }).download();
+    const { feed } = await new FeedStore({ accountKey: key }).download();
     console.log(`done, data to ${isoDate(feed.feedEndDate)}.`);
   } catch (e) {
     console.log("failed.");
@@ -231,11 +234,11 @@ function describeWalks(net: Network, station: Station): string {
 
 function tilde(path: string): string {
   const home = homedir();
-  return path.startsWith(home) ? `~${path.slice(home.length)}` : path;
+  return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
 }
 
 function isoDate(ymd: string | undefined): string {
-  return ymd ? `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}` : "unknown";
+  return ymd ? fromYmd(ymd) : "unknown";
 }
 
 function ago(ms: number): string {

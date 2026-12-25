@@ -120,7 +120,7 @@ describe("toJson", () => {
       leaveAt: "08:00",
       boardAt: "08:00",
       arriveAt: "08:02",
-      rides: [{ boardAt: "08:00", alightAt: "08:02", direction: "towards Zed" }],
+      rides: [{ boardAt: "08:00", alightAt: "08:02", direction: "towards Zed", stops: 1 }],
     });
   });
 });

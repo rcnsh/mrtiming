@@ -95,10 +95,11 @@ function timeline(j: TypicalJourney, st: Styler): string[] {
     const change =
       before?.kind === "transfer" ? st.dim(before.walkSec === 0 ? "same platform" : `walk ~${Math.max(1, min(before.walkSec))} min`) : "";
     out.push(`  ${clock(times?.[r]?.boardAt)}${st.line(leg.line, "●")} ${station(stations[r]!, change)}`);
-    const stops = `${leg.stops} stop${leg.stops === 1 ? "" : "s"}`;
+    const t = times?.[r];
+    const n = t?.stops ?? leg.stops;
+    const stops = `${n} stop${n === 1 ? "" : "s"}`;
     // With clock times shown, the ride time is the gap between them (clocks drop
     // the seconds), so the two always agree.
-    const t = times?.[r];
     const rideMin = t ? Math.floor(t.alightAt / 60) - Math.floor(t.boardAt / 60) : min(leg.rideSec);
     out.push(`         ${st.line(leg.line, "┃")}  ${st.badge(leg.line)} ${st.dim(`${direction(t?.towards ?? leg.towards)} · ${stops} · ${rideMin} min`)}`);
   });
@@ -287,7 +288,7 @@ export function toJson(j: TypicalJourney) {
           leaveAt: formatClock(e.leaveAt),
           boardAt: formatClock(e.boardAt),
           arriveAt: formatClock(e.arriveAt),
-          ...(e.rides && { rides: e.rides.map((r) => ({ boardAt: formatClock(r.boardAt), alightAt: formatClock(r.alightAt), direction: direction(r.towards) })) }),
+          ...(e.rides && { rides: e.rides.map((r) => ({ boardAt: formatClock(r.boardAt), alightAt: formatClock(r.alightAt), direction: direction(r.towards), stops: r.stops })) }),
         }
       : null,
     samples: j.samples,

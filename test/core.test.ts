@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { activeServices } from "../src/calendar.ts";
 import { parseCsv } from "../src/gtfs/csv.ts";
 import { parseFeed, parseGtfsTime, type Feed } from "../src/gtfs/feed.ts";
+import { format } from "../src/format.ts";
 import { arriveByJourney, NoServiceError, parseClock, quantile, ServiceDay, typicalJourney } from "../src/journey.ts";
 import { buildNetwork, resolveStation } from "../src/network.ts";
 import { DATE_HOLIDAY, DATE_WEEKDAY, fixtureFeed, fixtureFiles, fixtureWalks, tinyFeed } from "./fixture.ts";
@@ -71,10 +72,16 @@ describe("buildNetwork", () => {
     expect(router.tt.patterns.map((p) => p.line)).not.toContain("");
   });
 
-  it("ignores an entrance with no position", () => {
+  it("never counts a missing position as a walk", () => {
     const files = fixtureFiles();
     const blank = buildNetwork(parseFeed({ ...files, "stops.txt": files["stops.txt"]!.replace("AA2_EA,AA2,A,1.31,103.81", "AA2_EA,AA2,A,,") }), { ...fixtureWalks, accessOverheadSec: 60 });
     expect(blank.platforms.get("AA2_A")!.accessSec).toBe(60);
+    // Nor may a platform without one: a walk that isn't a number boards the day's first train.
+    const lost = files["stops.txt"]!.replace(/^((?:AA2_A|BB1_A),[^,]*,[^,]*),[^,]*,[^,]*/gm, "$1,,");
+    expect(lost).not.toBe(files["stops.txt"]);
+    const unplaced = buildNetwork(parseFeed({ ...files, "stops.txt": lost }));
+    for (const p of unplaced.platforms.values()) expect(p.accessSec).toBeGreaterThan(0);
+    for (const t of [...unplaced.transfers.values()].flat()) expect(t.sec).toBeGreaterThan(0);
   });
 
   it("groups an interchange's platforms through parent_station", () => {
@@ -166,7 +173,7 @@ describe("typicalJourney", () => {
       leaveAt: clock("08:04"),
       boardAt: clock("08:05"),
       arriveAt: clock("08:08"),
-      rides: [{ boardAt: clock("08:05"), alightAt: clock("08:07"), towards: "Zed" }],
+      rides: [{ boardAt: clock("08:05"), alightAt: clock("08:07"), towards: "Zed", stops: 1 }],
     });
     expect(j.stale).toBe(false);
   });
@@ -233,6 +240,12 @@ describe("typicalJourney", () => {
     const j = typicalJourney(day, at("ash"), at("cedar"), { at: clock("08:00") });
     expect(j.alternatives).toEqual([]);
     expect(j.durationSec.p90).toBeLessThanOrEqual(15 * 60);
+    // Each run counts its own stops: the 08:00 calls at Birch, the 08:05 doesn't.
+    for (const [time, stops] of [["08:00", 2], ["08:05", 1]] as const) {
+      const next = typicalJourney(day, at("ash"), at("cedar"), { at: clock(time) });
+      expect(next.timetableEstimate!.rides).toMatchObject([{ stops }]);
+      expect(format(next)).toContain(`${stops} stop${stops === 1 ? "" : "s"} ·`);
+    }
     const { router } = day;
     const [direct] = router.pareto(["A1_B"], ["D1_B"], clock("08:00"));
     const [round] = router.pareto(["A1_A"], ["D1_A"], clock("08:00"));
@@ -295,7 +308,7 @@ describe("arriveByJourney", () => {
       leaveAt: clock("08:24"),
       boardAt: clock("08:25"),
       arriveAt: clock("08:28"),
-      rides: [{ boardAt: clock("08:25"), alightAt: clock("08:27"), towards: "Zed" }],
+      rides: [{ boardAt: clock("08:25"), alightAt: clock("08:27"), towards: "Zed", stops: 1 }],
     });
   });
 

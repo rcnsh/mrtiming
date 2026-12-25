@@ -108,10 +108,11 @@ export interface TimetableEstimate {
   arriveAt: number;
   /**
    * Scheduled boarding and alighting for each ride in `route`, in order, and
-   * where that train is bound, which can differ from the typical one's.
+   * where that train is bound and how many stops it takes, which can differ
+   * from the typical one's.
    * Absent in the rare run whose trips split differently from `route`.
    */
-  rides?: { boardAt: number; alightAt: number; towards: string }[];
+  rides?: { boardAt: number; alightAt: number; towards: string; stops: number }[];
 }
 
 export interface Spread {
@@ -271,7 +272,7 @@ function estimate(run: Itinerary | undefined, route: RouteLeg[], net: Network): 
   return {
     ...boarding(run),
     arriveAt: run.arrive,
-    ...(sameShape && { rides: shown.rides.map((r) => ({ boardAt: r.depart, alightAt: r.arrive, towards: r.headsign })) }),
+    ...(sameShape && { rides: shown.rides.map((r) => ({ boardAt: r.depart, alightAt: r.arrive, towards: r.headsign, stops: r.stops })) }),
   };
 }
 

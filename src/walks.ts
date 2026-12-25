@@ -88,12 +88,12 @@ export function platformLevel(code: string, line: string): number {
   }
 }
 
-/** Metres between two points; plenty accurate across a station. */
+/** Metres between two points; plenty accurate across a station. A point the feed gives no position counts as on the spot. */
 export function distanceM(a: Point, b: Point): number {
   const r = Math.PI / 180;
   const x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r);
   const y = (b.lat - a.lat) * r;
-  return Math.sqrt(x * x + y * y) * 6_371_000;
+  return (Math.sqrt(x * x + y * y) || 0) * 6_371_000;
 }
 
 export function transferWalkSec(a: PlatformPlace, b: PlatformPlace, m: WalkModel): number {
